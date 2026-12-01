@@ -61,7 +61,6 @@ def carregar_dados_persistentes() -> pd.DataFrame:
                 return padronizar_colunas_df(df)
         return pd.DataFrame(columns=COLUNAS_PADRAO)
 
-    # Fallback local caso rode no PC sem secrets
     if os.path.exists(ARQUIVO_DADOS):
         df = pd.read_csv(ARQUIVO_DADOS, sep=";")
         return padronizar_colunas_df(df)
@@ -460,7 +459,7 @@ with aba_dashboard:
         if not anos_disponiveis:
             anos_disponiveis = [datetime.now().year]
 
-        ano_atual_sel = st.sidebar.selectbox("Ano de Produção (Referência)", anos_disponiveis, index=0)
+        ano_atual_sel = st.sidebar.selectbox("Ano de Produção (Referência KPIs/Gráficos)", anos_disponiveis, index=0)
         ano_anterior_sel = ano_atual_sel - 1
 
         meses_sel = st.sidebar.multiselect(
@@ -693,11 +692,14 @@ with aba_dashboard:
 
         st.markdown("---")
 
-        st.subheader(f"🗂️ Base Detalhada de Clientes ({ano_atual_sel})")
+        # ==========================================
+        # BASE DETALHADA DE CLIENTES (CARTEIRA COMPLETA - TODOS OS ANOS)
+        # ==========================================
+        st.subheader("🗂️ Base Detalhada de Clientes (Carteira Completa)")
 
         busca_cliente = st.text_input("🔎 Buscar cliente pelo nome:", placeholder="Digite o nome do segurado...")
 
-        df_tabela = df_ano_atual.copy()
+        df_tabela = df_filtrado_geral[df_filtrado_geral["Status_Renovacao"].isin(status_sel)].copy()
         if busca_cliente:
             df_tabela = df_tabela[df_tabela["Nome do Cliente"].str.contains(busca_cliente, case=False, na=False)]
 
@@ -718,4 +720,5 @@ with aba_dashboard:
         df_display["Valor da Comissão a Receber"] = df_display["Valor da Comissão a Receber"].apply(format_brl)
         df_display.rename(columns={"Status_Renovacao": "Status"}, inplace=True)
 
+        st.caption(f"Exibindo **{len(df_display)}** registro(s) no total da carteira.")
         st.dataframe(df_display, use_container_width=True, hide_index=True)
