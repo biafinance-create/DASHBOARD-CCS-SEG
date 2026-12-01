@@ -40,6 +40,11 @@ MESES_PT = {
     5: "Mai", 6: "Jun", 7: "Jul", 8: "Ago",
     9: "Set", 10: "Out", 11: "Nov", 12: "Dez"
 }
+MESES_COMPLETOS_PT = {
+    1: "Janeiro", 2: "Fevereiro", 3: "Março", 4: "Abril",
+    5: "Maio", 6: "Junho", 7: "Julho", 8: "Agosto",
+    9: "Setembro", 10: "Outubro", 11: "Novembro", 12: "Dezembro"
+}
 MESES_INV = {v: k for k, v in MESES_PT.items()}
 LISTA_MESES = list(MESES_PT.values())
 
@@ -482,10 +487,11 @@ st.title("🛡️ Gestão de Carteira & Renovações")
 if not st.secrets.get("GITHUB_TOKEN", None):
     st.warning("⚠️ **Aviso de Armazenamento:** Configure o `GITHUB_TOKEN` nos *Secrets* do Streamlit Cloud para que seus dados fiquem salvos permanentemente ao recarregar a página.")
 
-aba_dashboard, aba_cadastro, aba_renovacoes = st.tabs([
+aba_dashboard, aba_cadastro, aba_renovacoes, aba_mes_emissao = st.tabs([
     "📊 Dashboard",
     "➕ Lançar / Gerenciar Dados",
-    "🔄 Renovações"
+    "🔄 Renovações",
+    "📅 Agenda por Mês"
 ])
 
 # ==========================================
@@ -861,6 +867,75 @@ with aba_renovacoes:
             df_pares_exib["Var. Comissão (%)"] = df_pares_exib["Var. Comissão (%)"].apply(lambda x: f"{x:+.1f}%")
             df_pares_exib.drop(columns=["Ano_Prod_Ren"], inplace=True)
             st.dataframe(df_pares_exib, use_container_width=True, hide_index=True)
+
+# ==========================================
+# ABA 4: AGENDA POR MÊS DE EMISSÃO
+# ==========================================
+with aba_mes_emissao:
+    st.subheader("📅 Segurados Organizados por Mês de Emissão")
+    st.caption("Agrupa cada segurado pelo mês de emissão (sem o ano). Caso a apólice já tenha sido renovada, exibe apenas as datas da renovação mais recente.")
+
+    df_agenda_base = padronizar_colunas_df(st.session_state.carteira_df)
+    df_agenda_ap = df_agenda_base[df_agenda_base["Tipo de Documento"] == "Apólice"].copy()
+
+    if df_agenda_ap.empty:
+        st.info("📭 Nenhuma apólice cadastrada ainda. Cadastre na aba **➕ Lançar / Gerenciar Dados**.")
+    else:
+        # Mantém apenas a apólice / renovação mais recente de cada segurado
+        df_agenda_ap["Data de Emissão"] = pd.to_datetime(df_agenda_ap["Data de Emissão"], errors="coerce")
+        df_agenda_ap["Início de Vigência"] = pd.to_datetime(df_agenda_ap["Início de Vigência"], errors="coerce")
+        df_agenda_ap["Fim de Vigência"] = pd.to_datetime(df_agenda_ap["Fim de Vigência"], errors="coerce")
+
+        df_mais_recente = (
+            df_agenda_ap.sort_values(["Fim de Vigência", "Data de Emissão"], ascending=[False, False])
+            .drop_duplicates(subset=["Nome do Cliente"], keep="first")
+            .copy()
+        )
+        df_mais_recente["Mes_Emissao_Num"] = df_mais_recente["Data de Emissão"].dt.month
+
+        col_f1, col_f2 = st.columns([3, 2])
+        with col_f1:
+            busca_agenda = st.text_input(
+                "🔎 Buscar segurado na agenda:",
+                placeholder="Digite o nome do segurado...",
+                key="busca_agenda_mes"
+            )
+        with col_f2:
+            mes_filtro_agenda = st.selectbox(
+                "Filtrar por mês:",
+                options=[0] + list(MESES_COMPLETOS_PT.keys()),
+                format_func=lambda m: "Todos os meses" if m == 0 else MESES_COMPLETOS_PT[m],
+                key="filtro_mes_agenda"
+            )
+
+        if busca_agenda.strip():
+            df_mais_recente = df_mais_recente[
+                df_mais_recente["Nome do Cliente"].str.contains(busca_agenda.strip(), case=False, na=False)
+            ]
+
+        meses_a_exibir = list(range(1, 13)) if mes_filtro_agenda == 0 else [mes_filtro_agenda]
+        encontrou_algum = False
+
+        for mes_num in meses_a_exibir:
+            df_mes = df_mais_recente[df_mais_recente["Mes_Emissao_Num"] == mes_num].copy()
+            if df_mes.empty:
+                continue
+
+            encontrou_algum = True
+            df_mes = df_mes.sort_values(["Data de Emissão", "Nome do Cliente"], ascending=[True, True])
+
+            df_mes_exib = pd.DataFrame({
+                "Nome do Cliente": df_mes["Nome do Cliente"],
+                "Data de Emissão": df_mes["Data de Emissão"].dt.strftime("%d/%m/%Y").fillna("-"),
+                "Início de Vigência": df_mes["Início de Vigência"].dt.strftime("%d/%m/%Y").fillna("-"),
+                "Fim de Vigência": df_mes["Fim de Vigência"].dt.strftime("%d/%m/%Y").fillna("-")
+            })
+
+            with st.expander(f"📆 {MESES_COMPLETOS_PT[mes_num]}   ({len(df_mes_exib)} segurado(s))", expanded=True):
+                st.dataframe(df_mes_exib, use_container_width=True, hide_index=True)
+
+        if not encontrou_algum:
+            st.info("Nenhum segurado encontrado para o filtro selecionado.")
 
 # ==========================================
 # ABA 1: DASHBOARD
