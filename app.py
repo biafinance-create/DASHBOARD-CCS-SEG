@@ -20,6 +20,7 @@ st.set_page_config(
 
 COLUNAS_PADRAO = [
     "Nome do Cliente",
+    "Tipo de Negócio",
     "Data de Emissão",
     "Mês de Produção",
     "Ano de Produção",
@@ -46,6 +47,25 @@ GITHUB_REPO = "biafinance-create/DASHBOARD-CCS-SEG"
 # ==========================================
 # CAMADA DE PERSISTÊNCIA (GITHUB + LOCAL)
 # ==========================================
+def padronizar_colunas_df(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return pd.DataFrame(columns=COLUNAS_PADRAO)
+    for col in COLUNAS_PADRAO:
+        if col not in df.columns:
+            if col == "Tipo de Negócio":
+                df[col] = "Seguro Novo"
+            else:
+                df[col] = None
+    df = df[COLUNAS_PADRAO].copy()
+    df["Tipo de Negócio"] = df["Tipo de Negócio"].fillna("Seguro Novo")
+    for col_dt in ["Data de Emissão", "Início de Vigência", "Fim de Vigência"]:
+        df[col_dt] = pd.to_datetime(df[col_dt], errors="coerce")
+    df["Ano de Produção"] = pd.to_numeric(df["Ano de Produção"], errors="coerce").fillna(datetime.now().year).astype(int)
+    df["Prêmio Líquido"] = pd.to_numeric(df["Prêmio Líquido"], errors="coerce").fillna(0.0)
+    df["Percentual de Comissão (%)"] = pd.to_numeric(df["Percentual de Comissão (%)"], errors="coerce").fillna(0.0)
+    df["Valor da Comissão a Receber"] = pd.to_numeric(df["Valor da Comissão a Receber"], errors="coerce").fillna(0.0)
+    return df
+
 def carregar_dados_persistentes() -> pd.DataFrame:
     """Carrega os dados salvos no GitHub (se token configurado) ou localmente."""
     token = st.secrets.get("GITHUB_TOKEN", None)
@@ -96,21 +116,6 @@ def salvar_dados_persistentes(df: pd.DataFrame):
     else:
         df_salvar.to_csv(ARQUIVO_DADOS, index=False, sep=";", encoding="utf-8-sig")
 
-def padronizar_colunas_df(df: pd.DataFrame) -> pd.DataFrame:
-    if df.empty:
-        return pd.DataFrame(columns=COLUNAS_PADRAO)
-    for col in COLUNAS_PADRAO:
-        if col not in df.columns:
-            df[col] = None
-    df = df[COLUNAS_PADRAO].copy()
-    for col_dt in ["Data de Emissão", "Início de Vigência", "Fim de Vigência"]:
-        df[col_dt] = pd.to_datetime(df[col_dt], errors="coerce")
-    df["Ano de Produção"] = pd.to_numeric(df["Ano de Produção"], errors="coerce").fillna(datetime.now().year).astype(int)
-    df["Prêmio Líquido"] = pd.to_numeric(df["Prêmio Líquido"], errors="coerce").fillna(0.0)
-    df["Percentual de Comissão (%)"] = pd.to_numeric(df["Percentual de Comissão (%)"], errors="coerce").fillna(0.0)
-    df["Valor da Comissão a Receber"] = pd.to_numeric(df["Valor da Comissão a Receber"], errors="coerce").fillna(0.0)
-    return df
-
 # ==========================================
 # FUNÇÕES AUXILIARES E CALLBACKS
 # ==========================================
@@ -133,6 +138,32 @@ def atualizar_producao_por_emissao():
 def atualizar_fim_vigencia():
     st.session_state.input_fim_vig = somar_um_ano(st.session_state.input_inicio_vig)
 
+def atualizar_ren_producao_por_emissao():
+    dt_em = st.session_state.ren_emissao
+    st.session_state.ren_mes_prod = MESES_PT[dt_em.month]
+    st.session_state.ren_ano_prod = int(dt_em.year)
+
+def atualizar_ren_fim_vigencia():
+    st.session_state.ren_fim_vig = somar_um_ano(st.session_state.ren_inicio_vig)
+
+def carregar_dados_cliente_renovacao():
+    """Preenche automaticamente os campos da renovação com base no último registro do cliente selecionado."""
+    idx_sel = st.session_state.get("ren_apolice_idx", None)
+    df_base = st.session_state.carteira_df
+    if idx_sel is not None and idx_sel in df_base.index:
+        reg = df_base.loc[idx_sel]
+        fim_anterior = pd.to_datetime(reg["Fim de Vigência"]).date() if pd.notna(reg["Fim de Vigência"]) else date.today()
+        hoje = date.today()
+        st.session_state.ren_seguradora = str(reg["Seguradora"])
+        st.session_state.ren_corretor = str(reg["Corretor Responsável"])
+        st.session_state.ren_emissao = hoje
+        st.session_state.ren_mes_prod = MESES_PT[fim_anterior.month]
+        st.session_state.ren_ano_prod = int(fim_anterior.year)
+        st.session_state.ren_inicio_vig = fim_anterior
+        st.session_state.ren_fim_vig = somar_um_ano(fim_anterior)
+        st.session_state.ren_premio = float(reg["Prêmio Líquido"])
+        st.session_state.ren_pct = float(reg["Percentual de Comissão (%)"])
+
 def adicionar_apolice_callback():
     nome = st.session_state.input_cliente.strip()
     seg = st.session_state.input_seguradora.strip()
@@ -149,6 +180,7 @@ def adicionar_apolice_callback():
 
     novo_registro = pd.DataFrame([{
         "Nome do Cliente": nome,
+        "Tipo de Negócio": "Seguro Novo",
         "Data de Emissão": pd.to_datetime(st.session_state.input_emissao),
         "Mês de Produção": st.session_state.input_mes_prod,
         "Ano de Produção": int(st.session_state.input_ano_prod),
@@ -182,6 +214,51 @@ def adicionar_apolice_callback():
     st.session_state.msg_erro_cadastro = ""
     st.session_state.msg_sucesso_cadastro = f"Apólice de **{nome}** salva permanentemente!"
 
+def registrar_renovacao_callback():
+    idx_sel = st.session_state.get("ren_apolice_idx", None)
+    df_base = st.session_state.carteira_df
+    if idx_sel is None or idx_sel not in df_base.index:
+        st.session_state.msg_erro_renovacao = "Selecione uma apólice válida para renovar."
+        st.session_state.msg_sucesso_renovacao = ""
+        return
+
+    seg = st.session_state.ren_seguradora.strip()
+    corr = st.session_state.ren_corretor.strip()
+    if not seg or not corr:
+        st.session_state.msg_erro_renovacao = "Preencha Seguradora e Corretor Responsável."
+        st.session_state.msg_sucesso_renovacao = ""
+        return
+
+    nome_cliente = str(df_base.loc[idx_sel, "Nome do Cliente"]).strip()
+    premio = float(st.session_state.ren_premio)
+    pct = float(st.session_state.ren_pct)
+    comissao = round(premio * (pct / 100.0), 2)
+
+    novo_registro_ren = pd.DataFrame([{
+        "Nome do Cliente": nome_cliente,
+        "Tipo de Negócio": "Renovação",
+        "Data de Emissão": pd.to_datetime(st.session_state.ren_emissao),
+        "Mês de Produção": st.session_state.ren_mes_prod,
+        "Ano de Produção": int(st.session_state.ren_ano_prod),
+        "Início de Vigência": pd.to_datetime(st.session_state.ren_inicio_vig),
+        "Fim de Vigência": pd.to_datetime(st.session_state.ren_fim_vig),
+        "Seguradora": seg,
+        "Corretor Responsável": corr,
+        "Prêmio Líquido": premio,
+        "Percentual de Comissão (%)": pct,
+        "Valor da Comissão a Receber": comissao
+    }])
+
+    st.session_state.carteira_df = pd.concat(
+        [st.session_state.carteira_df, novo_registro_ren],
+        ignore_index=True
+    )
+    salvar_dados_persistentes(st.session_state.carteira_df)
+
+    st.session_state.msg_erro_renovacao = ""
+    st.session_state.msg_sucesso_renovacao = f"Renovação de **{nome_cliente}** registrada e salva permanentemente!"
+
+# Inicialização segura do session_state
 hoje_init = date.today()
 if "carteira_df" not in st.session_state:
     st.session_state.carteira_df = carregar_dados_persistentes()
@@ -210,6 +287,30 @@ if "msg_erro_cadastro" not in st.session_state:
 if "msg_sucesso_cadastro" not in st.session_state:
     st.session_state.msg_sucesso_cadastro = ""
 
+# Estados da aba Renovações
+if "ren_seguradora" not in st.session_state:
+    st.session_state.ren_seguradora = ""
+if "ren_corretor" not in st.session_state:
+    st.session_state.ren_corretor = ""
+if "ren_emissao" not in st.session_state:
+    st.session_state.ren_emissao = hoje_init
+if "ren_mes_prod" not in st.session_state:
+    st.session_state.ren_mes_prod = MESES_PT[hoje_init.month]
+if "ren_ano_prod" not in st.session_state:
+    st.session_state.ren_ano_prod = int(hoje_init.year)
+if "ren_inicio_vig" not in st.session_state:
+    st.session_state.ren_inicio_vig = hoje_init
+if "ren_fim_vig" not in st.session_state:
+    st.session_state.ren_fim_vig = somar_um_ano(hoje_init)
+if "ren_premio" not in st.session_state:
+    st.session_state.ren_premio = 0.0
+if "ren_pct" not in st.session_state:
+    st.session_state.ren_pct = 0.0
+if "msg_erro_renovacao" not in st.session_state:
+    st.session_state.msg_erro_renovacao = ""
+if "msg_sucesso_renovacao" not in st.session_state:
+    st.session_state.msg_sucesso_renovacao = ""
+
 def normalizar_mes_producao(valor) -> int:
     if pd.isna(valor):
         return None
@@ -227,6 +328,7 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
     hoje = pd.Timestamp(datetime.now().date())
 
+    df["Tipo de Negócio"] = df["Tipo de Negócio"].fillna("Seguro Novo")
     df["Data de Emissão"] = pd.to_datetime(df["Data de Emissão"], dayfirst=True, errors="coerce")
     df["Início de Vigência"] = pd.to_datetime(df["Início de Vigência"], dayfirst=True, errors="coerce")
 
@@ -251,7 +353,14 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
 
     df["Dias_Para_Vencer"] = (df["Fim de Vigência"] - hoje).dt.days
 
-    def classificar_status(dias):
+    # Verifica se já existe uma apólice mais recente cadastrada para o mesmo cliente
+    max_fim_por_cliente = df.groupby("Nome do Cliente")["Fim de Vigência"].transform("max")
+    df["Ja_Renovada"] = df["Fim de Vigência"] < max_fim_por_cliente
+
+    def classificar_status(row):
+        if row["Ja_Renovada"]:
+            return "🔵 Renovada (Ciclo Anterior)"
+        dias = row["Dias_Para_Vencer"]
         if pd.isna(dias):
             return "Indefinido"
         if dias < 0:
@@ -263,8 +372,54 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
         else:
             return "🟢 Vigente (> 30 dias)"
 
-    df["Status_Renovacao"] = df["Dias_Para_Vencer"].apply(classificar_status)
+    df["Status_Renovacao"] = df.apply(classificar_status, axis=1)
     return df
+
+def gerar_comparativo_renovacoes(df: pd.DataFrame) -> pd.DataFrame:
+    """Cruza cada apólice renovada com o ciclo imediatamente anterior do mesmo segurado."""
+    if df.empty or len(df) < 2:
+        return pd.DataFrame()
+
+    df_ord = df.sort_values(["Nome do Cliente", "Início de Vigência", "Data de Emissão"]).copy()
+    pares = []
+
+    for cliente, grupo in df_ord.groupby("Nome do Cliente", sort=False):
+        if len(grupo) < 2:
+            continue
+        grupo = grupo.reset_index(drop=True)
+        for i in range(1, len(grupo)):
+            ant = grupo.iloc[i - 1]
+            atu = grupo.iloc[i]
+
+            p_ant = float(ant["Prêmio Líquido"])
+            p_atu = float(atu["Prêmio Líquido"])
+            diff_premio = p_atu - p_ant
+            var_premio_pct = ((p_atu - p_ant) / p_ant * 100) if p_ant > 0 else 0.0
+
+            c_ant = float(ant["Valor da Comissão a Receber"])
+            c_atu = float(atu["Valor da Comissão a Receber"])
+            diff_comissao = c_atu - c_ant
+            var_comissao_pct = ((c_atu - c_ant) / c_ant * 100) if c_ant > 0 else 0.0
+
+            pares.append({
+                "Nome do Cliente": cliente,
+                "Seguradora Anterior": ant["Seguradora"],
+                "Seguradora Renovada": atu["Seguradora"],
+                "Vigência Anterior": f"{ant['Início de Vigência'].strftime('%d/%m/%Y')} a {ant['Fim de Vigência'].strftime('%d/%m/%Y')}" if pd.notna(ant["Início de Vigência"]) else "-",
+                "Vigência Renovada": f"{atu['Início de Vigência'].strftime('%d/%m/%Y')} a {atu['Fim de Vigência'].strftime('%d/%m/%Y')}" if pd.notna(atu["Início de Vigência"]) else "-",
+                "Mês/Ano Produção": f"{atu['Mês de Produção']}/{atu['Ano de Produção']}",
+                "Ano_Prod_Ren": int(atu["Ano_Prod_Int"]),
+                "Prêmio Anterior (R$)": p_ant,
+                "Prêmio Renovado (R$)": p_atu,
+                "Dif. Prêmio (R$)": diff_premio,
+                "Var. Prêmio (%)": var_premio_pct,
+                "Comissão Anterior (R$)": c_ant,
+                "Comissão Renovada (R$)": c_atu,
+                "Dif. Comissão (R$)": diff_comissao,
+                "Var. Comissão (%)": var_comissao_pct
+            })
+
+    return pd.DataFrame(pares)
 
 def exportar_excel(df_export: pd.DataFrame) -> bytes:
     output = io.BytesIO()
@@ -280,16 +435,17 @@ st.title("🛡️ Gestão de Carteira & Renovações")
 if not st.secrets.get("GITHUB_TOKEN", None):
     st.warning("⚠️ **Aviso de Armazenamento:** Configure o `GITHUB_TOKEN` nos *Secrets* do Streamlit Cloud para que seus dados fiquem salvos permanentemente ao recarregar a página.")
 
-aba_dashboard, aba_cadastro = st.tabs([
+aba_dashboard, aba_cadastro, aba_renovacoes = st.tabs([
     "📊 Dashboard",
-    "➕ Lançar / Gerenciar Dados"
+    "➕ Lançar / Gerenciar Dados",
+    "🔄 Renovações"
 ])
 
 # ==========================================
 # ABA 2: LANÇAR / GERENCIAR DADOS
 # ==========================================
 with aba_cadastro:
-    st.subheader("Cadastrar Nova Apólice")
+    st.subheader("Cadastrar Nova Apólice (Seguro Novo)")
 
     if st.session_state.msg_erro_cadastro:
         st.error(st.session_state.msg_erro_cadastro)
@@ -355,9 +511,10 @@ with aba_cadastro:
 
                     for col in COLUNAS_PADRAO:
                         if col not in df_imp.columns:
-                            df_imp[col] = None
+                            df_imp[col] = "Seguro Novo" if col == "Tipo de Negócio" else None
 
                     df_imp = df_imp[COLUNAS_PADRAO].copy()
+                    df_imp["Tipo de Negócio"] = df_imp["Tipo de Negócio"].fillna("Seguro Novo")
                     df_imp["Data de Emissão"] = pd.to_datetime(df_imp["Data de Emissão"], dayfirst=True, errors="coerce")
                     df_imp["Início de Vigência"] = pd.to_datetime(df_imp["Início de Vigência"], dayfirst=True, errors="coerce")
                     df_imp["Fim de Vigência"] = pd.to_datetime(df_imp["Fim de Vigência"], dayfirst=True, errors="coerce")
@@ -413,6 +570,7 @@ with aba_cadastro:
             num_rows="dynamic",
             use_container_width=True,
             column_config={
+                "Tipo de Negócio": st.column_config.SelectboxColumn("Tipo de Negócio", options=["Seguro Novo", "Renovação"]),
                 "Data de Emissão": st.column_config.DateColumn("Data de Emissão", format="DD/MM/YYYY"),
                 "Mês de Produção": st.column_config.SelectboxColumn("Mês de Produção", options=LISTA_MESES),
                 "Ano de Produção": st.column_config.NumberColumn("Ano de Produção", format="%d"),
@@ -444,6 +602,134 @@ with aba_cadastro:
                 st.rerun()
 
 # ==========================================
+# ABA 3: RENOVAÇÕES
+# ==========================================
+with aba_renovacoes:
+    st.subheader("🔄 Registrar Renovação de Segurado")
+    st.caption("Selecione um cliente já cadastrado na carteira para puxar os dados da apólice anterior e registrar o novo ciclo de renovação.")
+
+    if st.session_state.msg_erro_renovacao:
+        st.error(st.session_state.msg_erro_renovacao)
+    if st.session_state.msg_sucesso_renovacao:
+        st.success(st.session_state.msg_sucesso_renovacao)
+
+    if st.session_state.carteira_df.empty:
+        st.info("📭 Nenhum segurado cadastrado na carteira ainda. Cadastre primeiro na aba **➕ Lançar / Gerenciar Dados**.")
+    else:
+        df_base_ren = st.session_state.carteira_df.copy()
+        # Pega o registro mais recente de cada cliente como base para renovação
+        df_base_ren["_dt_ord"] = pd.to_datetime(df_base_ren["Fim de Vigência"], errors="coerce")
+        indices_mais_recentes = (
+            df_base_ren.sort_values("_dt_ord", ascending=False)
+            .drop_duplicates(subset=["Nome do Cliente"], keep="first")
+            .sort_values("Nome do Cliente")
+            .index.tolist()
+        )
+
+        def formatar_opcao_cliente(idx):
+            r = df_base_ren.loc[idx]
+            fim_str = pd.to_datetime(r["Fim de Vigência"]).strftime("%d/%m/%Y") if pd.notna(r["Fim de Vigência"]) else "S/D"
+            return f"{r['Nome do Cliente']}  |  {r['Seguradora']}  |  Vence em: {fim_str}"
+
+        idx_selecionado = st.selectbox(
+            "Selecione o Segurado / Apólice Base para Renovar:",
+            options=indices_mais_recentes,
+            format_func=formatar_opcao_cliente,
+            key="ren_apolice_idx",
+            on_change=carregar_dados_cliente_renovacao
+        )
+
+        # Garante preenchimento inicial na primeira abertura da aba
+        if st.session_state.ren_seguradora == "" and idx_selecionado is not None:
+            carregar_dados_cliente_renovacao()
+
+        reg_anterior = df_base_ren.loc[idx_selecionado]
+        premio_ant_ren = float(reg_anterior["Prêmio Líquido"])
+        comissao_ant_ren = float(reg_anterior["Valor da Comissão a Receber"])
+
+        # Cartão de resumo da apólice anterior
+        st.markdown("#### 📋 Dados da Apólice Anterior (Base)")
+        m1, m2, m3, m4, m5 = st.columns(5)
+        m1.metric("Seguradora Anterior", str(reg_anterior["Seguradora"]))
+        m2.metric(
+            "Fim Vigência Anterior",
+            pd.to_datetime(reg_anterior["Fim de Vigência"]).strftime("%d/%m/%Y") if pd.notna(reg_anterior["Fim de Vigência"]) else "-"
+        )
+        m3.metric("Prêmio Anterior", format_brl(premio_ant_ren))
+        m4.metric("Comissão (%) Anterior", f"{float(reg_anterior['Percentual de Comissão (%)']):.2f}%")
+        m5.metric("Comissão Anterior (R$)", format_brl(comissao_ant_ren))
+
+        st.markdown("#### ✍️ Dados da Nova Apólice (Renovação)")
+        with st.container(border=True):
+            rc1, rc2, rc3 = st.columns(3)
+            with rc1:
+                st.text_input("Segurado", value=str(reg_anterior["Nome do Cliente"]), disabled=True)
+                st.text_input("Seguradora (Renovação) *", key="ren_seguradora")
+                st.text_input("Corretor Responsável *", key="ren_corretor")
+
+            with rc2:
+                st.date_input(
+                    "Data de Emissão da Renovação *",
+                    format="DD/MM/YYYY",
+                    key="ren_emissao",
+                    on_change=atualizar_ren_producao_por_emissao
+                )
+                col_rmp, col_rap = st.columns(2)
+                with col_rmp:
+                    st.selectbox("Mês de Produção *", options=LISTA_MESES, key="ren_mes_prod")
+                with col_rap:
+                    st.number_input("Ano de Produção *", min_value=2000, max_value=2100, step=1, key="ren_ano_prod")
+
+                st.date_input(
+                    "Início da Nova Vigência *",
+                    format="DD/MM/YYYY",
+                    key="ren_inicio_vig",
+                    on_change=atualizar_ren_fim_vigencia
+                )
+
+            with rc3:
+                st.date_input(
+                    "Fim da Nova Vigência * (automático +1 ano, editável)",
+                    format="DD/MM/YYYY",
+                    key="ren_fim_vig"
+                )
+                st.number_input("Novo Prêmio Líquido (R$) *", min_value=0.0, step=100.0, format="%.2f", key="ren_premio")
+                st.number_input("Novo Percentual de Comissão (%) *", min_value=0.0, max_value=100.0, step=0.5, format="%.2f", key="ren_pct")
+
+                nova_comissao_calc = round(st.session_state.ren_premio * (st.session_state.ren_pct / 100.0), 2)
+                st.markdown(f"Nova Comissão calculada: **{format_brl(nova_comissao_calc)}**")
+
+            # Prévia instantânea da comparação antes de salvar
+            diff_p_prev = st.session_state.ren_premio - premio_ant_ren
+            var_p_prev = (diff_p_prev / premio_ant_ren * 100) if premio_ant_ren > 0 else 0.0
+            diff_c_prev = nova_comissao_calc - comissao_ant_ren
+            var_c_prev = (diff_c_prev / comissao_ant_ren * 100) if comissao_ant_ren > 0 else 0.0
+
+            st.info(
+                f"📊 **Prévia da Renovação vs. Apólice Anterior:** "
+                f"Prêmio: **{format_brl(diff_p_prev)}** ({var_p_prev:+.1f}%)  |  "
+                f"Comissão: **{format_brl(diff_c_prev)}** ({var_c_prev:+.1f}%)"
+            )
+
+            st.button("🔄 Confirmar e Salvar Renovação", type="primary", on_click=registrar_renovacao_callback)
+
+        st.markdown("---")
+        st.subheader("📑 Histórico Comparativo das Renovações Realizadas")
+        df_proc_ren = processar_dados(st.session_state.carteira_df)
+        df_pares_ren = gerar_comparativo_renovacoes(df_proc_ren)
+
+        if df_pares_ren.empty:
+            st.caption("Nenhuma renovação comparada registrada ainda. Ao salvar uma renovação acima, o comparativo aparecerá aqui e no Dashboard.")
+        else:
+            df_pares_exib = df_pares_ren.copy()
+            for c_brl in ["Prêmio Anterior (R$)", "Prêmio Renovado (R$)", "Dif. Prêmio (R$)", "Comissão Anterior (R$)", "Comissão Renovada (R$)", "Dif. Comissão (R$)"]:
+                df_pares_exib[c_brl] = df_pares_exib[c_brl].apply(format_brl)
+            df_pares_exib["Var. Prêmio (%)"] = df_pares_exib["Var. Prêmio (%)"].apply(lambda x: f"{x:+.1f}%")
+            df_pares_exib["Var. Comissão (%)"] = df_pares_exib["Var. Comissão (%)"].apply(lambda x: f"{x:+.1f}%")
+            df_pares_exib.drop(columns=["Ano_Prod_Ren"], inplace=True)
+            st.dataframe(df_pares_exib, use_container_width=True, hide_index=True)
+
+# ==========================================
 # ABA 1: DASHBOARD
 # ==========================================
 with aba_dashboard:
@@ -460,7 +746,6 @@ with aba_dashboard:
 
         ano_atual_sel = st.sidebar.selectbox("Ano Principal (KPIs e Gráficos)", anos_disponiveis, index=0)
 
-        # Opções reais de anos para comparação baseadas apenas nos anos cadastrados
         opcoes_ano_comp = [a for a in anos_disponiveis if a != ano_atual_sel]
         if opcoes_ano_comp:
             ano_anterior_sel = st.sidebar.selectbox("Comparar com o Ano", opcoes_ano_comp, index=0)
@@ -472,6 +757,13 @@ with aba_dashboard:
             options=list(MESES_PT.keys()),
             format_func=lambda x: MESES_PT[x],
             default=list(MESES_PT.keys())
+        )
+
+        tipos_unicos = sorted(df["Tipo de Negócio"].dropna().unique())
+        tipos_sel = st.sidebar.multiselect(
+            "Tipo de Negócio",
+            options=tipos_unicos,
+            default=tipos_unicos
         )
 
         seguradoras_unicas = sorted(df["Seguradora"].dropna().unique())
@@ -497,6 +789,7 @@ with aba_dashboard:
 
         df_filtrado_geral = df[
             (df["Mes_Num"].isin(meses_sel)) &
+            (df["Tipo de Negócio"].isin(tipos_sel)) &
             (df["Seguradora"].isin(seguradoras_sel)) &
             (df["Corretor Responsável"].isin(corretores_sel))
         ]
@@ -526,7 +819,9 @@ with aba_dashboard:
 
         comissao_media_pct = (comissao_atual / premio_atual * 100) if premio_atual > 0 else 0.0
 
+        # Alertas olham apenas para apólices não renovadas vencendo em até 10 dias
         alertas_10_dias = df[
+            (~df["Ja_Renovada"]) &
             (df["Dias_Para_Vencer"] >= 0) &
             (df["Dias_Para_Vencer"] <= 10) &
             (df["Seguradora"].isin(seguradoras_sel)) &
@@ -570,7 +865,7 @@ with aba_dashboard:
         st.subheader("🔔 Alertas de Renovação — Vencimento nos Próximos 10 Dias")
 
         if alertas_10_dias.empty:
-            st.success("✅ Nenhuma apólice vencendo nos próximos 10 dias.")
+            st.success("✅ Nenhuma apólice pendente vencendo nos próximos 10 dias.")
         else:
             st.warning(f"Atenção: Existem **{len(alertas_10_dias)}** apólices a menos de 10 dias do fim da vigência.")
             df_alertas_exib = alertas_10_dias.sort_values("Dias_Para_Vencer")[
@@ -588,7 +883,7 @@ with aba_dashboard:
         st.markdown("---")
 
         # ==========================================
-        # COMPARATIVO DE CRESCIMENTO (BASEADO APENAS NAS DATAS LANÇADAS)
+        # COMPARATIVO DE CRESCIMENTO MÊS A MÊS
         # ==========================================
         titulo_comp = (
             f"📈 Comparativo de Crescimento Mês a Mês ({ano_anterior_sel} vs. {ano_atual_sel})"
@@ -703,7 +998,6 @@ with aba_dashboard:
                     st.dataframe(tabela_yoy, use_container_width=True, hide_index=True)
 
             else:
-                # Quando há apenas 1 ano cadastrado na base até o momento
                 fig_unico = go.Figure(go.Bar(
                     x=comp_df["Mês"],
                     y=comp_df[f"{metrica_grafico}_Atual"],
@@ -720,6 +1014,85 @@ with aba_dashboard:
                     margin=dict(l=20, r=20, t=50, b=20)
                 )
                 st.plotly_chart(fig_unico, use_container_width=True)
+
+        st.markdown("---")
+
+        # ==========================================
+        # ANALÍTICO DE RENOVAÇÕES (SEGURO ANTERIOR VS RENOVADO)
+        # ==========================================
+        st.subheader("🔄 Analítico Comparativo de Renovações")
+        df_pares_dash = gerar_comparativo_renovacoes(df)
+
+        if df_pares_dash.empty:
+            st.info("Ainda não há apólices renovadas registradas. Use a aba **🔄 Renovações** para lançar uma renovação e liberar o comparativo entre apólice anterior e renovada.")
+        else:
+            p_ant_tot = df_pares_dash["Prêmio Anterior (R$)"].sum()
+            p_ren_tot = df_pares_dash["Prêmio Renovado (R$)"].sum()
+            var_p_tot = ((p_ren_tot - p_ant_tot) / p_ant_tot * 100) if p_ant_tot > 0 else 0.0
+
+            c_ant_tot = df_pares_dash["Comissão Anterior (R$)"].sum()
+            c_ren_tot = df_pares_dash["Comissão Renovada (R$)"].sum()
+            var_c_tot = ((c_ren_tot - c_ant_tot) / c_ant_tot * 100) if c_ant_tot > 0 else 0.0
+
+            rk1, rk2, rk3 = st.columns(3)
+            rk1.metric("Total de Renovações Comparadas", f"{len(df_pares_dash)} apólices")
+            rk2.metric(
+                "Prêmio Líquido Renovado vs. Anterior",
+                format_brl(p_ren_tot),
+                delta=f"{format_brl(p_ren_tot - p_ant_tot)} ({var_p_tot:+.1f}%)"
+            )
+            rk3.metric(
+                "Comissão Renovada vs. Anterior",
+                format_brl(c_ren_tot),
+                delta=f"{format_brl(c_ren_tot - c_ant_tot)} ({var_c_tot:+.1f}%)"
+            )
+
+            col_rg1, col_rg2 = st.columns([2, 3])
+            with col_rg1:
+                df_tipo_chart = df_ano_atual.groupby("Tipo de Negócio", as_index=False)["Prêmio Líquido"].sum()
+                if not df_tipo_chart.empty:
+                    fig_tipo = px.pie(
+                        df_tipo_chart,
+                        names="Tipo de Negócio",
+                        values="Prêmio Líquido",
+                        title=f"Composição da Produção ({ano_atual_sel}): Seguro Novo vs. Renovação",
+                        hole=0.45,
+                        color_discrete_map={"Seguro Novo": "#1e3a8a", "Renovação": "#0d9488"}
+                    )
+                    fig_tipo.update_layout(height=360, margin=dict(l=20, r=20, t=50, b=20))
+                    st.plotly_chart(fig_tipo, use_container_width=True)
+
+            with col_rg2:
+                fig_ren_bar = go.Figure()
+                fig_ren_bar.add_trace(go.Bar(
+                    x=df_pares_dash["Nome do Cliente"],
+                    y=df_pares_dash["Prêmio Anterior (R$)"],
+                    name="Prêmio Anterior",
+                    marker_color="#94a3b8"
+                ))
+                fig_ren_bar.add_trace(go.Bar(
+                    x=df_pares_dash["Nome do Cliente"],
+                    y=df_pares_dash["Prêmio Renovado (R$)"],
+                    name="Prêmio Renovado",
+                    marker_color="#0d9488"
+                ))
+                fig_ren_bar.update_layout(
+                    title="Comparativo Individual por Segurado (Prêmio Anterior vs. Renovado)",
+                    barmode="group",
+                    xaxis_title="Segurado",
+                    yaxis_title="Prêmio Líquido (R$)",
+                    height=360,
+                    margin=dict(l=20, r=20, t=50, b=20)
+                )
+                st.plotly_chart(fig_ren_bar, use_container_width=True)
+
+            df_pares_dash_exib = df_pares_dash.copy()
+            for c_brl in ["Prêmio Anterior (R$)", "Prêmio Renovado (R$)", "Dif. Prêmio (R$)", "Comissão Anterior (R$)", "Comissão Renovada (R$)", "Dif. Comissão (R$)"]:
+                df_pares_dash_exib[c_brl] = df_pares_dash_exib[c_brl].apply(format_brl)
+            df_pares_dash_exib["Var. Prêmio (%)"] = df_pares_dash_exib["Var. Prêmio (%)"].apply(lambda x: f"{x:+.1f}%")
+            df_pares_dash_exib["Var. Comissão (%)"] = df_pares_dash_exib["Var. Comissão (%)"].apply(lambda x: f"{x:+.1f}%")
+            df_pares_dash_exib.drop(columns=["Ano_Prod_Ren"], inplace=True)
+            st.dataframe(df_pares_dash_exib, use_container_width=True, hide_index=True)
 
         st.markdown("---")
 
@@ -759,9 +1132,10 @@ with aba_dashboard:
         df_tabela = df_tabela.sort_values(["Ano_Prod_Int", "Mes_Num", "Início de Vigência"], ascending=[False, False, False])
 
         colunas_exibicao = [
-            "Status_Renovacao", "Nome do Cliente", "Data de Emissão", "Mês de Produção", "Ano de Produção",
-            "Início de Vigência", "Fim de Vigência", "Seguradora", "Corretor Responsável",
-            "Prêmio Líquido", "Percentual de Comissão (%)", "Valor da Comissão a Receber"
+            "Status_Renovacao", "Tipo de Negócio", "Nome do Cliente", "Data de Emissão",
+            "Mês de Produção", "Ano de Produção", "Início de Vigência", "Fim de Vigência",
+            "Seguradora", "Corretor Responsável", "Prêmio Líquido",
+            "Percentual de Comissão (%)", "Valor da Comissão a Receber"
         ]
 
         df_display = df_tabela[colunas_exibicao].copy()
