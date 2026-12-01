@@ -7,6 +7,7 @@ import requests
 import base64
 import io
 import os
+import hashlib
 
 # ==========================================
 # CONFIGURAÇÃO DA PÁGINA
@@ -61,6 +62,7 @@ def padronizar_colunas_df(df: pd.DataFrame) -> pd.DataFrame:
             else:
                 df[col] = None
     df = df[COLUNAS_PADRAO].copy()
+    df["Nome do Cliente"] = df["Nome do Cliente"].fillna("").astype(str).str.strip()
     df["Tipo de Documento"] = df["Tipo de Documento"].fillna("Apólice")
     df["Tipo de Negócio"] = df["Tipo de Negócio"].fillna("Seguro Novo")
     for col_dt in ["Data de Emissão", "Início de Vigência", "Fim de Vigência"]:
@@ -128,6 +130,9 @@ def format_brl(valor: float) -> str:
     if pd.isna(valor):
         return "R$ 0,00"
     return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+def gerar_chave_cliente(nome: str) -> str:
+    return hashlib.md5(nome.encode("utf-8")).hexdigest()[:10]
 
 def somar_um_ano(data_base: date) -> date:
     try:
@@ -391,7 +396,6 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
 
     df["Dias_Para_Vencer"] = (df["Fim de Vigência"] - hoje).dt.days
 
-    # Considera apenas Apólices principais para determinar ciclos renovados
     df_apolices_only = df[df["Tipo de Documento"] == "Apólice"]
     max_fim_map = df_apolices_only.groupby("Nome do Cliente")["Fim de Vigência"].max().to_dict()
     df["Max_Fim_Apolice"] = df["Nome do Cliente"].map(max_fim_map)
@@ -503,7 +507,6 @@ with aba_cadastro:
             key="input_tipo_doc"
         )
 
-        # Atalho inteligente se for Endosso: permite puxar segurado já cadastrado
         if st.session_state.input_tipo_doc == "Endosso" and not st.session_state.carteira_df.empty:
             clientes_existentes = ["-- Digitar manualmente --"] + sorted(
                 st.session_state.carteira_df["Nome do Cliente"].dropna().unique().tolist()
@@ -582,6 +585,7 @@ with aba_cadastro:
                                 df_imp[col] = None
 
                     df_imp = df_imp[COLUNAS_PADRAO].copy()
+                    df_imp["Nome do Cliente"] = df_imp["Nome do Cliente"].fillna("").astype(str).str.strip()
                     df_imp["Tipo de Documento"] = df_imp["Tipo de Documento"].fillna("Apólice")
                     df_imp["Tipo de Negócio"] = df_imp["Tipo de Negócio"].fillna("Seguro Novo")
                     df_imp["Data de Emissão"] = pd.to_datetime(df_imp["Data de Emissão"], dayfirst=True, errors="coerce")
@@ -628,48 +632,92 @@ with aba_cadastro:
         )
 
     st.markdown("---")
-    st.subheader("📝 Editar ou Excluir Registros Cadastrados")
+    st.subheader("📝 Editar ou Excluir Registros Cadastrados (Agrupados por Segurado)")
 
-    if st.session_state.carteira_df.empty:
+    df_atual_base = padronizar_colunas_df(st.session_state.carteira_df)
+    if df_atual_base.empty:
         st.info("Nenhum registro cadastrado ainda. Preencha o formulário acima ou importe uma planilha.")
     else:
-        st.caption("Altere qualquer célula diretamente na tabela abaixo ou selecione linhas e aperte **Delete** no teclado para remover, depois clique em **Salvar Edições**.")
-        df_editado = st.data_editor(
-            padronizar_colunas_df(st.session_state.carteira_df),
-            num_rows="dynamic",
-            use_container_width=True,
-            column_config={
-                "Tipo de Documento": st.column_config.SelectboxColumn("Tipo de Documento", options=["Apólice", "Endosso"]),
-                "Tipo de Negócio": st.column_config.SelectboxColumn("Tipo de Negócio", options=["Seguro Novo", "Renovação", "Endosso"]),
-                "Data de Emissão": st.column_config.DateColumn("Data de Emissão", format="DD/MM/YYYY"),
-                "Mês de Produção": st.column_config.SelectboxColumn("Mês de Produção", options=LISTA_MESES),
-                "Ano de Produção": st.column_config.NumberColumn("Ano de Produção", format="%d"),
-                "Início de Vigência": st.column_config.DateColumn("Início de Vigência", format="DD/MM/YYYY"),
-                "Fim de Vigência": st.column_config.DateColumn("Fim de Vigência", format="DD/MM/YYYY"),
-                "Prêmio Líquido": st.column_config.NumberColumn("Prêmio Líquido (R$)", format="R$ %.2f"),
-                "Percentual de Comissão (%)": st.column_config.NumberColumn("Comissão (%)", format="%.2f%%"),
-                "Valor da Comissão a Receber": st.column_config.NumberColumn("Comissão a Receber (R$)", format="R$ %.2f"),
-            },
-            key="editor_carteira"
-        )
+        st.caption("Clique no nome do segurado abaixo para expandir todo o histórico dele (apólices, renovações e endossos), editar células ou excluir linhas.")
 
-        col_save, col_clear = st.columns([1, 4])
-        with col_save:
-            if st.button("💾 Salvar Edições da Tabela"):
-                df_editado["Valor da Comissão a Receber"] = (
-                    pd.to_numeric(df_editado["Prêmio Líquido"], errors="coerce").fillna(0.0) *
-                    (pd.to_numeric(df_editado["Percentual de Comissão (%)"], errors="coerce").fillna(0.0) / 100.0)
-                ).round(2)
-                st.session_state.carteira_df = padronizar_colunas_df(df_editado)
-                salvar_dados_persistentes(st.session_state.carteira_df)
-                st.success("Alterações salvas permanentemente!")
-                st.rerun()
-
-        with col_clear:
+        col_busca_ed, col_limpar_ed = st.columns([4, 1])
+        with col_busca_ed:
+            busca_edicao = st.text_input(
+                "🔎 Buscar segurado para editar:",
+                placeholder="Digite o nome do segurado...",
+                key="busca_edicao_cliente"
+            )
+        with col_limpar_ed:
+            st.markdown("<br>", unsafe_allow_html=True)
             if st.button("🗑️ Limpar Toda a Base"):
                 st.session_state.carteira_df = pd.DataFrame(columns=COLUNAS_PADRAO)
                 salvar_dados_persistentes(st.session_state.carteira_df)
                 st.rerun()
+
+        clientes_ordenados = sorted(df_atual_base["Nome do Cliente"].dropna().unique())
+        if busca_edicao.strip():
+            clientes_ordenados = [
+                c for c in clientes_ordenados if busca_edicao.strip().lower() in c.lower()
+            ]
+
+        if not clientes_ordenados:
+            st.warning(f"Nenhum segurado encontrado para **'{busca_edicao}'**.")
+        else:
+            st.caption(f"Mostrando **{len(clientes_ordenados)}** segurado(s) único(s) ({len(df_atual_base)} registro(s) no total).")
+
+            for cliente_nome in clientes_ordenados:
+                df_cli = df_atual_base[df_atual_base["Nome do Cliente"] == cliente_nome].sort_values(
+                    ["Início de Vigência", "Data de Emissão"], ascending=[True, True]
+                )
+                qtd_reg = len(df_cli)
+                ult_reg = df_cli.iloc[-1]
+                fim_ult = pd.to_datetime(ult_reg["Fim de Vigência"]).strftime("%d/%m/%Y") if pd.notna(ult_reg["Fim de Vigência"]) else "-"
+                premio_total_cli = df_cli["Prêmio Líquido"].sum()
+
+                titulo_expander = (
+                    f"👤 {cliente_nome}   |   {qtd_reg} registro(s)   |   "
+                    f"Seguradora: {ult_reg['Seguradora']}   |   Vencimento atual: {fim_ult}   |   "
+                    f"Prêmio acumulado: {format_brl(premio_total_cli)}"
+                )
+
+                chave_cli = gerar_chave_cliente(cliente_nome)
+                with st.expander(titulo_expander, expanded=False):
+                    df_cli_sem_nome = df_cli.drop(columns=["Nome do Cliente"]).reset_index(drop=True)
+                    df_cli_editado = st.data_editor(
+                        df_cli_sem_nome,
+                        num_rows="dynamic",
+                        use_container_width=True,
+                        column_config={
+                            "Tipo de Documento": st.column_config.SelectboxColumn("Tipo de Documento", options=["Apólice", "Endosso"]),
+                            "Tipo de Negócio": st.column_config.SelectboxColumn("Tipo de Negócio", options=["Seguro Novo", "Renovação", "Endosso"]),
+                            "Data de Emissão": st.column_config.DateColumn("Data de Emissão", format="DD/MM/YYYY"),
+                            "Mês de Produção": st.column_config.SelectboxColumn("Mês de Produção", options=LISTA_MESES),
+                            "Ano de Produção": st.column_config.NumberColumn("Ano de Produção", format="%d"),
+                            "Início de Vigência": st.column_config.DateColumn("Início de Vigência", format="DD/MM/YYYY"),
+                            "Fim de Vigência": st.column_config.DateColumn("Fim de Vigência", format="DD/MM/YYYY"),
+                            "Prêmio Líquido": st.column_config.NumberColumn("Prêmio Líquido (R$)", format="R$ %.2f"),
+                            "Percentual de Comissão (%)": st.column_config.NumberColumn("Comissão (%)", format="%.2f%%"),
+                            "Valor da Comissão a Receber": st.column_config.NumberColumn("Comissão a Receber (R$)", format="R$ %.2f"),
+                        },
+                        key=f"editor_cli_{chave_cli}"
+                    )
+
+                    if st.button(f"💾 Salvar Alterações de {cliente_nome}", key=f"btn_save_cli_{chave_cli}"):
+                        df_restante = df_atual_base[df_atual_base["Nome do Cliente"] != cliente_nome].copy()
+                        if not df_cli_editado.empty:
+                            df_cli_editado.insert(0, "Nome do Cliente", cliente_nome)
+                            df_cli_editado["Valor da Comissão a Receber"] = (
+                                pd.to_numeric(df_cli_editado["Prêmio Líquido"], errors="coerce").fillna(0.0) *
+                                (pd.to_numeric(df_cli_editado["Percentual de Comissão (%)"], errors="coerce").fillna(0.0) / 100.0)
+                            ).round(2)
+                            df_novo_total = pd.concat([df_restante, df_cli_editado], ignore_index=True)
+                        else:
+                            df_novo_total = df_restante.reset_index(drop=True)
+
+                        st.session_state.carteira_df = padronizar_colunas_df(df_novo_total)
+                        salvar_dados_persistentes(st.session_state.carteira_df)
+                        st.success(f"Registros de **{cliente_nome}** atualizados permanentemente!")
+                        st.rerun()
 
 # ==========================================
 # ABA 3: RENOVAÇÕES
@@ -912,7 +960,6 @@ with aba_dashboard:
 
         comissao_media_pct = (comissao_atual / premio_atual * 100) if premio_atual > 0 else 0.0
 
-        # Alertas olham apenas para Apólices principais não renovadas vencendo em até 10 dias
         alertas_10_dias = df[
             (df["Tipo de Documento"] == "Apólice") &
             (~df["Ja_Renovada"]) &
@@ -1213,9 +1260,9 @@ with aba_dashboard:
         st.markdown("---")
 
         # ==========================================
-        # BASE DETALHADA DE CLIENTES (CARTEIRA COMPLETA - TODOS OS ANOS)
+        # BASE DETALHADA DE CLIENTES (AGRUPADA POR SEGURADO)
         # ==========================================
-        st.subheader("🗂️ Base Detalhada de Clientes (Carteira Completa)")
+        st.subheader("🗂️ Base Detalhada de Clientes (Agrupada por Segurado)")
 
         busca_cliente = st.text_input("🔎 Buscar cliente pelo nome:", placeholder="Digite o nome do segurado...")
 
@@ -1223,23 +1270,42 @@ with aba_dashboard:
         if busca_cliente:
             df_tabela = df_tabela[df_tabela["Nome do Cliente"].str.contains(busca_cliente, case=False, na=False)]
 
-        df_tabela = df_tabela.sort_values(["Ano_Prod_Int", "Mes_Num", "Início de Vigência"], ascending=[False, False, False])
+        if df_tabela.empty:
+            st.info("Nenhum registro encontrado para os filtros selecionados.")
+        else:
+            clientes_dash_ord = sorted(df_tabela["Nome do Cliente"].dropna().unique())
+            st.caption(f"Exibindo **{len(clientes_dash_ord)}** segurado(s) único(s) ({len(df_tabela)} registro(s) no total). Clique no nome para ver todos os documentos.")
 
-        colunas_exibicao = [
-            "Status_Renovacao", "Tipo de Documento", "Tipo de Negócio", "Nome do Cliente", "Data de Emissão",
-            "Mês de Produção", "Ano de Produção", "Início de Vigência", "Fim de Vigência",
-            "Seguradora", "Corretor Responsável", "Prêmio Líquido",
-            "Percentual de Comissão (%)", "Valor da Comissão a Receber"
-        ]
+            colunas_exibicao_cli = [
+                "Status_Renovacao", "Tipo de Documento", "Tipo de Negócio", "Data de Emissão",
+                "Mês de Produção", "Ano de Produção", "Início de Vigência", "Fim de Vigência",
+                "Seguradora", "Corretor Responsável", "Prêmio Líquido",
+                "Percentual de Comissão (%)", "Valor da Comissão a Receber"
+            ]
 
-        df_display = df_tabela[colunas_exibicao].copy()
-        df_display["Data de Emissão"] = df_display["Data de Emissão"].dt.strftime("%d/%m/%Y")
-        df_display["Início de Vigência"] = df_display["Início de Vigência"].dt.strftime("%d/%m/%Y")
-        df_display["Fim de Vigência"] = df_display["Fim de Vigência"].dt.strftime("%d/%m/%Y")
-        df_display["Prêmio Líquido"] = df_display["Prêmio Líquido"].apply(format_brl)
-        df_display["Percentual de Comissão (%)"] = df_display["Percentual de Comissão (%)"].apply(lambda x: f"{x:.2f}%")
-        df_display["Valor da Comissão a Receber"] = df_display["Valor da Comissão a Receber"].apply(format_brl)
-        df_display.rename(columns={"Status_Renovacao": "Status"}, inplace=True)
+            for cli_nome in clientes_dash_ord:
+                df_sub = df_tabela[df_tabela["Nome do Cliente"] == cli_nome].sort_values(
+                    ["Início de Vigência", "Data de Emissão"], ascending=[True, True]
+                )
+                ult = df_sub.iloc[-1]
+                fim_str = ult["Fim de Vigência"].strftime("%d/%m/%Y") if pd.notna(ult["Fim de Vigência"]) else "-"
+                premio_cli = df_sub["Prêmio Líquido"].sum()
+                comissao_cli = df_sub["Valor da Comissão a Receber"].sum()
 
-        st.caption(f"Exibindo **{len(df_display)}** registro(s) no total da carteira.")
-        st.dataframe(df_display, use_container_width=True, hide_index=True)
+                header_cli = (
+                    f"👤 {cli_nome}   |   {ult['Status_Renovacao']}   |   "
+                    f"{len(df_sub)} registro(s)   |   Vencimento atual: {fim_str}   |   "
+                    f"Prêmio total: {format_brl(premio_cli)}   |   Comissão total: {format_brl(comissao_cli)}"
+                )
+
+                with st.expander(header_cli, expanded=False):
+                    df_disp_cli = df_sub[colunas_exibicao_cli].copy()
+                    df_disp_cli["Data de Emissão"] = df_disp_cli["Data de Emissão"].dt.strftime("%d/%m/%Y")
+                    df_disp_cli["Início de Vigência"] = df_disp_cli["Início de Vigência"].dt.strftime("%d/%m/%Y")
+                    df_disp_cli["Fim de Vigência"] = df_disp_cli["Fim de Vigência"].dt.strftime("%d/%m/%Y")
+                    df_disp_cli["Prêmio Líquido"] = df_disp_cli["Prêmio Líquido"].apply(format_brl)
+                    df_disp_cli["Percentual de Comissão (%)"] = df_disp_cli["Percentual de Comissão (%)"].apply(lambda x: f"{x:.2f}%")
+                    df_disp_cli["Valor da Comissão a Receber"] = df_disp_cli["Valor da Comissão a Receber"].apply(format_brl)
+                    df_disp_cli.rename(columns={"Status_Renovacao": "Status"}, inplace=True)
+
+                    st.dataframe(df_disp_cli, use_container_width=True, hide_index=True)
