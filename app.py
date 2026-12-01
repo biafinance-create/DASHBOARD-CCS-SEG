@@ -48,8 +48,9 @@ GITHUB_REPO = "biafinance-create/DASHBOARD-CCS-SEG"
 # CAMADA DE PERSISTÊNCIA (GITHUB + LOCAL)
 # ==========================================
 def padronizar_colunas_df(df: pd.DataFrame) -> pd.DataFrame:
-    if df.empty:
+    if df is None or df.empty:
         return pd.DataFrame(columns=COLUNAS_PADRAO)
+    df = df.copy()
     for col in COLUNAS_PADRAO:
         if col not in df.columns:
             if col == "Tipo de Negócio":
@@ -88,7 +89,7 @@ def carregar_dados_persistentes() -> pd.DataFrame:
 
 def salvar_dados_persistentes(df: pd.DataFrame):
     """Salva os dados permanentemente no GitHub (sobrevive a F5 e reinicializações)."""
-    df_salvar = df.copy()
+    df_salvar = padronizar_colunas_df(df)
     for col_dt in ["Data de Emissão", "Início de Vigência", "Fim de Vigência"]:
         if col_dt in df_salvar.columns and not df_salvar.empty:
             df_salvar[col_dt] = pd.to_datetime(df_salvar[col_dt], errors="coerce").dt.strftime("%Y-%m-%d")
@@ -194,7 +195,7 @@ def adicionar_apolice_callback():
     }])
 
     st.session_state.carteira_df = pd.concat(
-        [st.session_state.carteira_df, novo_registro],
+        [padronizar_colunas_df(st.session_state.carteira_df), novo_registro],
         ignore_index=True
     )
     salvar_dados_persistentes(st.session_state.carteira_df)
@@ -216,7 +217,7 @@ def adicionar_apolice_callback():
 
 def registrar_renovacao_callback():
     idx_sel = st.session_state.get("ren_apolice_idx", None)
-    df_base = st.session_state.carteira_df
+    df_base = padronizar_colunas_df(st.session_state.carteira_df)
     if idx_sel is None or idx_sel not in df_base.index:
         st.session_state.msg_erro_renovacao = "Selecione uma apólice válida para renovar."
         st.session_state.msg_sucesso_renovacao = ""
@@ -250,7 +251,7 @@ def registrar_renovacao_callback():
     }])
 
     st.session_state.carteira_df = pd.concat(
-        [st.session_state.carteira_df, novo_registro_ren],
+        [df_base, novo_registro_ren],
         ignore_index=True
     )
     salvar_dados_persistentes(st.session_state.carteira_df)
@@ -258,10 +259,13 @@ def registrar_renovacao_callback():
     st.session_state.msg_erro_renovacao = ""
     st.session_state.msg_sucesso_renovacao = f"Renovação de **{nome_cliente}** registrada e salva permanentemente!"
 
-# Inicialização segura do session_state
+# Inicialização e migração segura do session_state
 hoje_init = date.today()
 if "carteira_df" not in st.session_state:
     st.session_state.carteira_df = carregar_dados_persistentes()
+else:
+    st.session_state.carteira_df = padronizar_colunas_df(st.session_state.carteira_df)
+
 if "input_cliente" not in st.session_state:
     st.session_state.input_cliente = ""
 if "input_seguradora" not in st.session_state:
@@ -322,17 +326,17 @@ def normalizar_mes_producao(valor) -> int:
     return MESES_INV.get(s_cap, None)
 
 def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
+    df = padronizar_colunas_df(df)
     if df.empty:
-        return df.copy()
+        return df
 
-    df = df.copy()
     hoje = pd.Timestamp(datetime.now().date())
 
     df["Tipo de Negócio"] = df["Tipo de Negócio"].fillna("Seguro Novo")
     df["Data de Emissão"] = pd.to_datetime(df["Data de Emissão"], dayfirst=True, errors="coerce")
     df["Início de Vigência"] = pd.to_datetime(df["Início de Vigência"], dayfirst=True, errors="coerce")
 
-    if "Fim de Vigência" not in df.columns or df["Fim de Vigência"].isna().all():
+    if df["Fim de Vigência"].isna().all():
         df["Fim de Vigência"] = df["Início de Vigência"] + pd.DateOffset(years=1)
     else:
         df["Fim de Vigência"] = pd.to_datetime(df["Fim de Vigência"], dayfirst=True, errors="coerce")
@@ -353,7 +357,6 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
 
     df["Dias_Para_Vencer"] = (df["Fim de Vigência"] - hoje).dt.days
 
-    # Verifica se já existe uma apólice mais recente cadastrada para o mesmo cliente
     max_fim_por_cliente = df.groupby("Nome do Cliente")["Fim de Vigência"].transform("max")
     df["Ja_Renovada"] = df["Fim de Vigência"] < max_fim_por_cliente
 
@@ -534,7 +537,7 @@ with aba_cadastro:
                     )
 
                     st.session_state.carteira_df = pd.concat(
-                        [st.session_state.carteira_df, df_imp],
+                        [padronizar_colunas_df(st.session_state.carteira_df), df_imp],
                         ignore_index=True
                     )
                     salvar_dados_persistentes(st.session_state.carteira_df)
@@ -546,7 +549,7 @@ with aba_cadastro:
     with col_exp:
         st.markdown("#### 💾 Backup / Planilha Modelo")
         st.caption("Baixe uma cópia de segurança em Excel a qualquer momento.")
-        df_para_baixar = st.session_state.carteira_df.copy()
+        df_para_baixar = padronizar_colunas_df(st.session_state.carteira_df)
         if not df_para_baixar.empty:
             for col_dt in ["Data de Emissão", "Início de Vigência", "Fim de Vigência"]:
                 df_para_baixar[col_dt] = pd.to_datetime(df_para_baixar[col_dt]).dt.strftime("%d/%m/%Y")
@@ -566,7 +569,7 @@ with aba_cadastro:
     else:
         st.caption("Altere qualquer célula diretamente na tabela abaixo ou selecione linhas e aperte **Delete** no teclado para remover, depois clique em **Salvar Edições**.")
         df_editado = st.data_editor(
-            st.session_state.carteira_df,
+            padronizar_colunas_df(st.session_state.carteira_df),
             num_rows="dynamic",
             use_container_width=True,
             column_config={
@@ -590,7 +593,7 @@ with aba_cadastro:
                     pd.to_numeric(df_editado["Prêmio Líquido"], errors="coerce").fillna(0.0) *
                     (pd.to_numeric(df_editado["Percentual de Comissão (%)"], errors="coerce").fillna(0.0) / 100.0)
                 ).round(2)
-                st.session_state.carteira_df = df_editado
+                st.session_state.carteira_df = padronizar_colunas_df(df_editado)
                 salvar_dados_persistentes(st.session_state.carteira_df)
                 st.success("Alterações salvas permanentemente!")
                 st.rerun()
@@ -616,8 +619,7 @@ with aba_renovacoes:
     if st.session_state.carteira_df.empty:
         st.info("📭 Nenhum segurado cadastrado na carteira ainda. Cadastre primeiro na aba **➕ Lançar / Gerenciar Dados**.")
     else:
-        df_base_ren = st.session_state.carteira_df.copy()
-        # Pega o registro mais recente de cada cliente como base para renovação
+        df_base_ren = padronizar_colunas_df(st.session_state.carteira_df)
         df_base_ren["_dt_ord"] = pd.to_datetime(df_base_ren["Fim de Vigência"], errors="coerce")
         indices_mais_recentes = (
             df_base_ren.sort_values("_dt_ord", ascending=False)
@@ -639,7 +641,6 @@ with aba_renovacoes:
             on_change=carregar_dados_cliente_renovacao
         )
 
-        # Garante preenchimento inicial na primeira abertura da aba
         if st.session_state.ren_seguradora == "" and idx_selecionado is not None:
             carregar_dados_cliente_renovacao()
 
@@ -647,7 +648,6 @@ with aba_renovacoes:
         premio_ant_ren = float(reg_anterior["Prêmio Líquido"])
         comissao_ant_ren = float(reg_anterior["Valor da Comissão a Receber"])
 
-        # Cartão de resumo da apólice anterior
         st.markdown("#### 📋 Dados da Apólice Anterior (Base)")
         m1, m2, m3, m4, m5 = st.columns(5)
         m1.metric("Seguradora Anterior", str(reg_anterior["Seguradora"]))
@@ -699,7 +699,6 @@ with aba_renovacoes:
                 nova_comissao_calc = round(st.session_state.ren_premio * (st.session_state.ren_pct / 100.0), 2)
                 st.markdown(f"Nova Comissão calculada: **{format_brl(nova_comissao_calc)}**")
 
-            # Prévia instantânea da comparação antes de salvar
             diff_p_prev = st.session_state.ren_premio - premio_ant_ren
             var_p_prev = (diff_p_prev / premio_ant_ren * 100) if premio_ant_ren > 0 else 0.0
             diff_c_prev = nova_comissao_calc - comissao_ant_ren
@@ -819,7 +818,6 @@ with aba_dashboard:
 
         comissao_media_pct = (comissao_atual / premio_atual * 100) if premio_atual > 0 else 0.0
 
-        # Alertas olham apenas para apólices não renovadas vencendo em até 10 dias
         alertas_10_dias = df[
             (~df["Ja_Renovada"]) &
             (df["Dias_Para_Vencer"] >= 0) &
