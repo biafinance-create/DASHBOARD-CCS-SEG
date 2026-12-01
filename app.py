@@ -147,14 +147,13 @@ def atualizar_ren_producao_por_emissao():
 def atualizar_ren_fim_vigencia():
     st.session_state.ren_fim_vig = somar_um_ano(st.session_state.ren_inicio_vig)
 
-def carregar_dados_cliente_renovacao():
-    """Preenche automaticamente os campos da renovação com base no último registro do cliente selecionado."""
-    idx_sel = st.session_state.get("ren_apolice_idx", None)
+def preencher_campos_renovacao_por_idx(idx_sel):
     df_base = st.session_state.carteira_df
     if idx_sel is not None and idx_sel in df_base.index:
         reg = df_base.loc[idx_sel]
         fim_anterior = pd.to_datetime(reg["Fim de Vigência"]).date() if pd.notna(reg["Fim de Vigência"]) else date.today()
         hoje = date.today()
+        st.session_state.ren_idx_carregado = idx_sel
         st.session_state.ren_seguradora = str(reg["Seguradora"])
         st.session_state.ren_corretor = str(reg["Corretor Responsável"])
         st.session_state.ren_emissao = hoje
@@ -164,6 +163,10 @@ def carregar_dados_cliente_renovacao():
         st.session_state.ren_fim_vig = somar_um_ano(fim_anterior)
         st.session_state.ren_premio = float(reg["Prêmio Líquido"])
         st.session_state.ren_pct = float(reg["Percentual de Comissão (%)"])
+
+def carregar_dados_cliente_renovacao():
+    idx_sel = st.session_state.get("ren_apolice_idx", None)
+    preencher_campos_renovacao_por_idx(idx_sel)
 
 def adicionar_apolice_callback():
     nome = st.session_state.input_cliente.strip()
@@ -292,6 +295,8 @@ if "msg_sucesso_cadastro" not in st.session_state:
     st.session_state.msg_sucesso_cadastro = ""
 
 # Estados da aba Renovações
+if "ren_idx_carregado" not in st.session_state:
+    st.session_state.ren_idx_carregado = None
 if "ren_seguradora" not in st.session_state:
     st.session_state.ren_seguradora = ""
 if "ren_corretor" not in st.session_state:
@@ -609,7 +614,7 @@ with aba_cadastro:
 # ==========================================
 with aba_renovacoes:
     st.subheader("🔄 Registrar Renovação de Segurado")
-    st.caption("Selecione um cliente já cadastrado na carteira para puxar os dados da apólice anterior e registrar o novo ciclo de renovação.")
+    st.caption("Busque ou selecione um cliente já cadastrado na carteira para puxar os dados da apólice anterior e registrar o novo ciclo de renovação.")
 
     if st.session_state.msg_erro_renovacao:
         st.error(st.session_state.msg_erro_renovacao)
@@ -621,96 +626,115 @@ with aba_renovacoes:
     else:
         df_base_ren = padronizar_colunas_df(st.session_state.carteira_df)
         df_base_ren["_dt_ord"] = pd.to_datetime(df_base_ren["Fim de Vigência"], errors="coerce")
-        indices_mais_recentes = (
+        df_ultimos = (
             df_base_ren.sort_values("_dt_ord", ascending=False)
             .drop_duplicates(subset=["Nome do Cliente"], keep="first")
             .sort_values("Nome do Cliente")
-            .index.tolist()
         )
 
-        def formatar_opcao_cliente(idx):
-            r = df_base_ren.loc[idx]
-            fim_str = pd.to_datetime(r["Fim de Vigência"]).strftime("%d/%m/%Y") if pd.notna(r["Fim de Vigência"]) else "S/D"
-            return f"{r['Nome do Cliente']}  |  {r['Seguradora']}  |  Vence em: {fim_str}"
-
-        idx_selecionado = st.selectbox(
-            "Selecione o Segurado / Apólice Base para Renovar:",
-            options=indices_mais_recentes,
-            format_func=formatar_opcao_cliente,
-            key="ren_apolice_idx",
-            on_change=carregar_dados_cliente_renovacao
+        # Campo de busca com lupa pelo nome do segurado
+        busca_ren_nome = st.text_input(
+            "🔎 Buscar segurado pelo nome:",
+            placeholder="Digite o nome ou parte do nome do segurado...",
+            key="busca_ren_nome"
         )
 
-        if st.session_state.ren_seguradora == "" and idx_selecionado is not None:
-            carregar_dados_cliente_renovacao()
+        if busca_ren_nome.strip():
+            df_ultimos_filtrados = df_ultimos[
+                df_ultimos["Nome do Cliente"].str.contains(busca_ren_nome.strip(), case=False, na=False)
+            ]
+        else:
+            df_ultimos_filtrados = df_ultimos
 
-        reg_anterior = df_base_ren.loc[idx_selecionado]
-        premio_ant_ren = float(reg_anterior["Prêmio Líquido"])
-        comissao_ant_ren = float(reg_anterior["Valor da Comissão a Receber"])
+        indices_mais_recentes = df_ultimos_filtrados.index.tolist()
 
-        st.markdown("#### 📋 Dados da Apólice Anterior (Base)")
-        m1, m2, m3, m4, m5 = st.columns(5)
-        m1.metric("Seguradora Anterior", str(reg_anterior["Seguradora"]))
-        m2.metric(
-            "Fim Vigência Anterior",
-            pd.to_datetime(reg_anterior["Fim de Vigência"]).strftime("%d/%m/%Y") if pd.notna(reg_anterior["Fim de Vigência"]) else "-"
-        )
-        m3.metric("Prêmio Anterior", format_brl(premio_ant_ren))
-        m4.metric("Comissão (%) Anterior", f"{float(reg_anterior['Percentual de Comissão (%)']):.2f}%")
-        m5.metric("Comissão Anterior (R$)", format_brl(comissao_ant_ren))
+        if not indices_mais_recentes:
+            st.warning(f"Nenhum segurado encontrado com o termo **'{busca_ren_nome}'**.")
+        else:
+            def formatar_opcao_cliente(idx):
+                r = df_base_ren.loc[idx]
+                fim_str = pd.to_datetime(r["Fim de Vigência"]).strftime("%d/%m/%Y") if pd.notna(r["Fim de Vigência"]) else "S/D"
+                return f"{r['Nome do Cliente']}  |  {r['Seguradora']}  |  Vence em: {fim_str}"
 
-        st.markdown("#### ✍️ Dados da Nova Apólice (Renovação)")
-        with st.container(border=True):
-            rc1, rc2, rc3 = st.columns(3)
-            with rc1:
-                st.text_input("Segurado", value=str(reg_anterior["Nome do Cliente"]), disabled=True)
-                st.text_input("Seguradora (Renovação) *", key="ren_seguradora")
-                st.text_input("Corretor Responsável *", key="ren_corretor")
-
-            with rc2:
-                st.date_input(
-                    "Data de Emissão da Renovação *",
-                    format="DD/MM/YYYY",
-                    key="ren_emissao",
-                    on_change=atualizar_ren_producao_por_emissao
-                )
-                col_rmp, col_rap = st.columns(2)
-                with col_rmp:
-                    st.selectbox("Mês de Produção *", options=LISTA_MESES, key="ren_mes_prod")
-                with col_rap:
-                    st.number_input("Ano de Produção *", min_value=2000, max_value=2100, step=1, key="ren_ano_prod")
-
-                st.date_input(
-                    "Início da Nova Vigência *",
-                    format="DD/MM/YYYY",
-                    key="ren_inicio_vig",
-                    on_change=atualizar_ren_fim_vigencia
-                )
-
-            with rc3:
-                st.date_input(
-                    "Fim da Nova Vigência * (automático +1 ano, editável)",
-                    format="DD/MM/YYYY",
-                    key="ren_fim_vig"
-                )
-                st.number_input("Novo Prêmio Líquido (R$) *", min_value=0.0, step=100.0, format="%.2f", key="ren_premio")
-                st.number_input("Novo Percentual de Comissão (%) *", min_value=0.0, max_value=100.0, step=0.5, format="%.2f", key="ren_pct")
-
-                nova_comissao_calc = round(st.session_state.ren_premio * (st.session_state.ren_pct / 100.0), 2)
-                st.markdown(f"Nova Comissão calculada: **{format_brl(nova_comissao_calc)}**")
-
-            diff_p_prev = st.session_state.ren_premio - premio_ant_ren
-            var_p_prev = (diff_p_prev / premio_ant_ren * 100) if premio_ant_ren > 0 else 0.0
-            diff_c_prev = nova_comissao_calc - comissao_ant_ren
-            var_c_prev = (diff_c_prev / comissao_ant_ren * 100) if comissao_ant_ren > 0 else 0.0
-
-            st.info(
-                f"📊 **Prévia da Renovação vs. Apólice Anterior:** "
-                f"Prêmio: **{format_brl(diff_p_prev)}** ({var_p_prev:+.1f}%)  |  "
-                f"Comissão: **{format_brl(diff_c_prev)}** ({var_c_prev:+.1f}%)"
+            idx_selecionado = st.selectbox(
+                f"Selecione o Segurado / Apólice Base para Renovar ({len(indices_mais_recentes)} encontrado(s)):",
+                options=indices_mais_recentes,
+                format_func=formatar_opcao_cliente,
+                key="ren_apolice_idx",
+                on_change=carregar_dados_cliente_renovacao
             )
 
-            st.button("🔄 Confirmar e Salvar Renovação", type="primary", on_click=registrar_renovacao_callback)
+            # Atualiza automaticamente se mudou o item selecionado (ex.: após filtrar pela lupa)
+            if idx_selecionado is not None and st.session_state.ren_idx_carregado != idx_selecionado:
+                preencher_campos_renovacao_por_idx(idx_selecionado)
+
+            reg_anterior = df_base_ren.loc[idx_selecionado]
+            premio_ant_ren = float(reg_anterior["Prêmio Líquido"])
+            comissao_ant_ren = float(reg_anterior["Valor da Comissão a Receber"])
+
+            st.markdown("#### 📋 Dados da Apólice Anterior (Base)")
+            m1, m2, m3, m4, m5 = st.columns(5)
+            m1.metric("Seguradora Anterior", str(reg_anterior["Seguradora"]))
+            m2.metric(
+                "Fim Vigência Anterior",
+                pd.to_datetime(reg_anterior["Fim de Vigência"]).strftime("%d/%m/%Y") if pd.notna(reg_anterior["Fim de Vigência"]) else "-"
+            )
+            m3.metric("Prêmio Anterior", format_brl(premio_ant_ren))
+            m4.metric("Comissão (%) Anterior", f"{float(reg_anterior['Percentual de Comissão (%)']):.2f}%")
+            m5.metric("Comissão Anterior (R$)", format_brl(comissao_ant_ren))
+
+            st.markdown("#### ✍️ Dados da Nova Apólice (Renovação)")
+            with st.container(border=True):
+                rc1, rc2, rc3 = st.columns(3)
+                with rc1:
+                    st.text_input("Segurado", value=str(reg_anterior["Nome do Cliente"]), disabled=True)
+                    st.text_input("Seguradora (Renovação) *", key="ren_seguradora")
+                    st.text_input("Corretor Responsável *", key="ren_corretor")
+
+                with rc2:
+                    st.date_input(
+                        "Data de Emissão da Renovação *",
+                        format="DD/MM/YYYY",
+                        key="ren_emissao",
+                        on_change=atualizar_ren_producao_por_emissao
+                    )
+                    col_rmp, col_rap = st.columns(2)
+                    with col_rmp:
+                        st.selectbox("Mês de Produção *", options=LISTA_MESES, key="ren_mes_prod")
+                    with col_rap:
+                        st.number_input("Ano de Produção *", min_value=2000, max_value=2100, step=1, key="ren_ano_prod")
+
+                    st.date_input(
+                        "Início da Nova Vigência *",
+                        format="DD/MM/YYYY",
+                        key="ren_inicio_vig",
+                        on_change=atualizar_ren_fim_vigencia
+                    )
+
+                with rc3:
+                    st.date_input(
+                        "Fim da Nova Vigência * (automático +1 ano, editável)",
+                        format="DD/MM/YYYY",
+                        key="ren_fim_vig"
+                    )
+                    st.number_input("Novo Prêmio Líquido (R$) *", min_value=0.0, step=100.0, format="%.2f", key="ren_premio")
+                    st.number_input("Novo Percentual de Comissão (%) *", min_value=0.0, max_value=100.0, step=0.5, format="%.2f", key="ren_pct")
+
+                    nova_comissao_calc = round(st.session_state.ren_premio * (st.session_state.ren_pct / 100.0), 2)
+                    st.markdown(f"Nova Comissão calculada: **{format_brl(nova_comissao_calc)}**")
+
+                diff_p_prev = st.session_state.ren_premio - premio_ant_ren
+                var_p_prev = (diff_p_prev / premio_ant_ren * 100) if premio_ant_ren > 0 else 0.0
+                diff_c_prev = nova_comissao_calc - comissao_ant_ren
+                var_c_prev = (diff_c_prev / comissao_ant_ren * 100) if comissao_ant_ren > 0 else 0.0
+
+                st.info(
+                    f"📊 **Prévia da Renovação vs. Apólice Anterior:** "
+                    f"Prêmio: **{format_brl(diff_p_prev)}** ({var_p_prev:+.1f}%)  |  "
+                    f"Comissão: **{format_brl(diff_c_prev)}** ({var_c_prev:+.1f}%)"
+                )
+
+                st.button("🔄 Confirmar e Salvar Renovação", type="primary", on_click=registrar_renovacao_callback)
 
         st.markdown("---")
         st.subheader("📑 Histórico Comparativo das Renovações Realizadas")
