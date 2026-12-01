@@ -18,6 +18,8 @@ st.set_page_config(
 COLUNAS_PADRAO = [
     "Nome do Cliente",
     "Data de Emissão",
+    "Mês de Produção",
+    "Ano de Produção",
     "Início de Vigência",
     "Fim de Vigência",
     "Seguradora",
@@ -32,6 +34,8 @@ MESES_PT = {
     5: "Mai", 6: "Jun", 7: "Jul", 8: "Ago",
     9: "Set", 10: "Out", 11: "Nov", 12: "Dez"
 }
+MESES_INV = {v: k for k, v in MESES_PT.items()}
+LISTA_MESES = list(MESES_PT.values())
 
 # ==========================================
 # FUNÇÕES AUXILIARES E CALLBACKS
@@ -48,12 +52,18 @@ def somar_um_ano(data_base: date) -> date:
     except ValueError:
         return data_base.replace(year=data_base.year + 1, day=28)
 
+def atualizar_producao_por_emissao():
+    """Atualiza Mês e Ano de Produção sempre que a Data de Emissão mudar."""
+    dt_em = st.session_state.input_emissao
+    st.session_state.input_mes_prod = MESES_PT[dt_em.month]
+    st.session_state.input_ano_prod = int(dt_em.year)
+
 def atualizar_fim_vigencia():
     """Atualiza o Fim de Vigência para +1 ano sempre que o Início de Vigência mudar."""
     st.session_state.input_fim_vig = somar_um_ano(st.session_state.input_inicio_vig)
 
 def adicionar_apolice_callback():
-    """Executa antes dos widgets serem renderizados, evitando StreamlitWidgetAlreadyInstantiatedError."""
+    """Executa antes dos widgets serem renderizados, evitando erros de estado."""
     nome = st.session_state.input_cliente.strip()
     seg = st.session_state.input_seguradora.strip()
     corr = st.session_state.input_corretor.strip()
@@ -70,6 +80,8 @@ def adicionar_apolice_callback():
     novo_registro = pd.DataFrame([{
         "Nome do Cliente": nome,
         "Data de Emissão": pd.to_datetime(st.session_state.input_emissao),
+        "Mês de Produção": st.session_state.input_mes_prod,
+        "Ano de Produção": int(st.session_state.input_ano_prod),
         "Início de Vigência": pd.to_datetime(st.session_state.input_inicio_vig),
         "Fim de Vigência": pd.to_datetime(st.session_state.input_fim_vig),
         "Seguradora": seg,
@@ -84,20 +96,23 @@ def adicionar_apolice_callback():
         ignore_index=True
     )
 
-    # Limpa os campos com segurança antes da próxima renderização
+    hoje = date.today()
     st.session_state.input_cliente = ""
     st.session_state.input_seguradora = ""
     st.session_state.input_corretor = ""
     st.session_state.input_premio = 0.0
     st.session_state.input_pct = 0.0
-    st.session_state.input_emissao = date.today()
-    st.session_state.input_inicio_vig = date.today()
-    st.session_state.input_fim_vig = somar_um_ano(date.today())
+    st.session_state.input_emissao = hoje
+    st.session_state.input_mes_prod = MESES_PT[hoje.month]
+    st.session_state.input_ano_prod = int(hoje.year)
+    st.session_state.input_inicio_vig = hoje
+    st.session_state.input_fim_vig = somar_um_ano(hoje)
 
     st.session_state.msg_erro_cadastro = ""
     st.session_state.msg_sucesso_cadastro = f"Apólice de **{nome}** adicionada com sucesso!"
 
 # Inicialização segura do session_state
+hoje_init = date.today()
 if "carteira_df" not in st.session_state:
     st.session_state.carteira_df = pd.DataFrame(columns=COLUNAS_PADRAO)
 if "input_cliente" not in st.session_state:
@@ -107,11 +122,15 @@ if "input_seguradora" not in st.session_state:
 if "input_corretor" not in st.session_state:
     st.session_state.input_corretor = ""
 if "input_emissao" not in st.session_state:
-    st.session_state.input_emissao = date.today()
+    st.session_state.input_emissao = hoje_init
+if "input_mes_prod" not in st.session_state:
+    st.session_state.input_mes_prod = MESES_PT[hoje_init.month]
+if "input_ano_prod" not in st.session_state:
+    st.session_state.input_ano_prod = int(hoje_init.year)
 if "input_inicio_vig" not in st.session_state:
-    st.session_state.input_inicio_vig = date.today()
+    st.session_state.input_inicio_vig = hoje_init
 if "input_fim_vig" not in st.session_state:
-    st.session_state.input_fim_vig = somar_um_ano(date.today())
+    st.session_state.input_fim_vig = somar_um_ano(hoje_init)
 if "input_premio" not in st.session_state:
     st.session_state.input_premio = 0.0
 if "input_pct" not in st.session_state:
@@ -120,6 +139,16 @@ if "msg_erro_cadastro" not in st.session_state:
     st.session_state.msg_erro_cadastro = ""
 if "msg_sucesso_cadastro" not in st.session_state:
     st.session_state.msg_sucesso_cadastro = ""
+
+def normalizar_mes_producao(valor) -> int:
+    if pd.isna(valor):
+        return None
+    s = str(valor).strip()
+    if s.isdigit():
+        num = int(s)
+        return num if 1 <= num <= 12 else None
+    s_cap = s[:3].capitalize()
+    return MESES_INV.get(s_cap, None)
 
 def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
@@ -137,6 +166,26 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
         df["Fim de Vigência"] = pd.to_datetime(df["Fim de Vigência"], dayfirst=True, errors="coerce")
         df["Fim de Vigência"] = df["Fim de Vigência"].fillna(df["Início de Vigência"] + pd.DateOffset(years=1))
 
+    # Mês e Ano de Produção (fallback para Início de Vigência caso ausente em importação)
+    if "Mês de Produção" not in df.columns:
+        df["Mês de Produção"] = df["Início de Vigência"].dt.month.map(MESES_PT)
+    else:
+        df["Mês de Produção"] = df["Mês de Produção"].fillna(df["Início de Vigência"].dt.month.map(MESES_PT))
+
+    if "Ano de Produção" not in df.columns:
+        df["Ano de Produção"] = df["Início de Vigência"].dt.year
+    else:
+        df["Ano de Produção"] = pd.to_numeric(df["Ano de Produção"], errors="coerce").fillna(
+            df["Início de Vigência"].dt.year
+        )
+
+    df["Mes_Num"] = df["Mês de Produção"].apply(normalizar_mes_producao)
+    df["Mes_Num"] = df["Mes_Num"].fillna(df["Início de Vigência"].dt.month)
+    df["Mes_Nome"] = df["Mes_Num"].map(MESES_PT)
+    df["Ano_Prod_Int"] = pd.to_numeric(df["Ano de Produção"], errors="coerce").fillna(
+        df["Início de Vigência"].dt.year
+    ).astype("Int64")
+
     df["Prêmio Líquido"] = pd.to_numeric(df["Prêmio Líquido"], errors="coerce").fillna(0.0)
     df["Percentual de Comissão (%)"] = pd.to_numeric(df["Percentual de Comissão (%)"], errors="coerce").fillna(0.0)
 
@@ -148,9 +197,6 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
             df["Prêmio Líquido"] * (df["Percentual de Comissão (%)"] / 100.0)
         )
 
-    df["Ano_Vigencia"] = df["Início de Vigência"].dt.year
-    df["Mes_Num"] = df["Início de Vigência"].dt.month
-    df["Mes_Nome"] = df["Mes_Num"].map(MESES_PT)
     df["Dias_Para_Vencer"] = (df["Fim de Vigência"] - hoje).dt.days
 
     def classificar_status(dias):
@@ -203,20 +249,31 @@ with aba_cadastro:
             st.text_input("Corretor Responsável *", placeholder="Ex: Beatriz", key="input_corretor")
 
         with c2:
-            st.date_input("Data de Emissão *", format="DD/MM/YYYY", key="input_emissao")
+            st.date_input(
+                "Data de Emissão *",
+                format="DD/MM/YYYY",
+                key="input_emissao",
+                on_change=atualizar_producao_por_emissao
+            )
+            col_mp, col_ap = st.columns(2)
+            with col_mp:
+                st.selectbox("Mês de Produção *", options=LISTA_MESES, key="input_mes_prod")
+            with col_ap:
+                st.number_input("Ano de Produção *", min_value=2000, max_value=2100, step=1, key="input_ano_prod")
+
             st.date_input(
                 "Início de Vigência *",
                 format="DD/MM/YYYY",
                 key="input_inicio_vig",
                 on_change=atualizar_fim_vigencia
             )
+
+        with c3:
             st.date_input(
                 "Fim de Vigência * (automático +1 ano, editável)",
                 format="DD/MM/YYYY",
                 key="input_fim_vig"
             )
-
-        with c3:
             st.number_input("Prêmio Líquido (R$) *", min_value=0.0, step=100.0, format="%.2f", key="input_premio")
             st.number_input("Percentual de Comissão (%) *", min_value=0.0, max_value=100.0, step=0.5, format="%.2f", key="input_pct")
             comissao_calculada = round(st.session_state.input_premio * (st.session_state.input_pct / 100.0), 2)
@@ -251,6 +308,14 @@ with aba_cadastro:
                     df_imp["Início de Vigência"] = pd.to_datetime(df_imp["Início de Vigência"], dayfirst=True, errors="coerce")
                     df_imp["Fim de Vigência"] = pd.to_datetime(df_imp["Fim de Vigência"], dayfirst=True, errors="coerce")
                     df_imp["Fim de Vigência"] = df_imp["Fim de Vigência"].fillna(df_imp["Início de Vigência"] + pd.DateOffset(years=1))
+
+                    df_imp["Mês de Produção"] = df_imp["Mês de Produção"].fillna(
+                        df_imp["Data de Emissão"].dt.month.map(MESES_PT)
+                    )
+                    df_imp["Ano de Produção"] = pd.to_numeric(df_imp["Ano de Produção"], errors="coerce").fillna(
+                        df_imp["Data de Emissão"].dt.year
+                    ).astype("Int64")
+
                     df_imp["Prêmio Líquido"] = pd.to_numeric(df_imp["Prêmio Líquido"], errors="coerce").fillna(0.0)
                     df_imp["Percentual de Comissão (%)"] = pd.to_numeric(df_imp["Percentual de Comissão (%)"], errors="coerce").fillna(0.0)
                     df_imp["Valor da Comissão a Receber"] = pd.to_numeric(df_imp["Valor da Comissão a Receber"], errors="coerce").fillna(
@@ -294,6 +359,8 @@ with aba_cadastro:
             use_container_width=True,
             column_config={
                 "Data de Emissão": st.column_config.DateColumn("Data de Emissão", format="DD/MM/YYYY"),
+                "Mês de Produção": st.column_config.SelectboxColumn("Mês de Produção", options=LISTA_MESES),
+                "Ano de Produção": st.column_config.NumberColumn("Ano de Produção", format="%d"),
                 "Início de Vigência": st.column_config.DateColumn("Início de Vigência", format="DD/MM/YYYY"),
                 "Fim de Vigência": st.column_config.DateColumn("Fim de Vigência", format="DD/MM/YYYY"),
                 "Prêmio Líquido": st.column_config.NumberColumn("Prêmio Líquido (R$)", format="R$ %.2f"),
@@ -330,15 +397,15 @@ with aba_dashboard:
 
         st.sidebar.header("🔍 Filtros do Dashboard")
 
-        anos_disponiveis = sorted(df["Ano_Vigencia"].dropna().unique().astype(int), reverse=True)
+        anos_disponiveis = sorted(df["Ano_Prod_Int"].dropna().unique().astype(int), reverse=True)
         if not anos_disponiveis:
             anos_disponiveis = [datetime.now().year]
 
-        ano_atual_sel = st.sidebar.selectbox("Ano Vigente (Referência)", anos_disponiveis, index=0)
+        ano_atual_sel = st.sidebar.selectbox("Ano de Produção (Referência)", anos_disponiveis, index=0)
         ano_anterior_sel = ano_atual_sel - 1
 
         meses_sel = st.sidebar.multiselect(
-            "Mês (Início de Vigência)",
+            "Mês de Produção",
             options=list(MESES_PT.keys()),
             format_func=lambda x: MESES_PT[x],
             default=list(MESES_PT.keys())
@@ -372,13 +439,13 @@ with aba_dashboard:
         ]
 
         df_ano_atual = df_filtrado_geral[
-            (df_filtrado_geral["Ano_Vigencia"] == ano_atual_sel) &
+            (df_filtrado_geral["Ano_Prod_Int"] == ano_atual_sel) &
             (df_filtrado_geral["Status_Renovacao"].isin(status_sel))
         ]
 
-        df_ano_anterior = df_filtrado_geral[df_filtrado_geral["Ano_Vigencia"] == ano_anterior_sel]
+        df_ano_anterior = df_filtrado_geral[df_filtrado_geral["Ano_Prod_Int"] == ano_anterior_sel]
 
-        st.caption(f"Organização mensal por **Início de Vigência** | Comparativo **{ano_atual_sel} vs. {ano_anterior_sel}**")
+        st.caption(f"Organização mensal por **Mês/Ano de Produção** | Comparativo **{ano_atual_sel} vs. {ano_anterior_sel}**")
 
         premio_atual = df_ano_atual["Prêmio Líquido"].sum()
         premio_ant = df_ano_anterior["Prêmio Líquido"].sum()
@@ -417,7 +484,7 @@ with aba_dashboard:
             st.metric(
                 label="Comissão Média / Apólices",
                 value=f"{comissao_media_pct:.2f}%",
-                delta=f"{len(df_ano_atual)} apólices no período",
+                delta=f"{len(df_ano_atual)} apólices na produção",
                 delta_color="off"
             )
 
@@ -461,8 +528,8 @@ with aba_dashboard:
 
         base_meses = pd.DataFrame({"Mes_Num": range(1, 13), "Mês": [MESES_PT[m] for m in range(1, 13)]})
 
-        grp_atual = df_filtrado_geral[df_filtrado_geral["Ano_Vigencia"] == ano_atual_sel].groupby("Mes_Num")[metrica_grafico].sum().reset_index()
-        grp_ant = df_filtrado_geral[df_filtrado_geral["Ano_Vigencia"] == ano_anterior_sel].groupby("Mes_Num")[metrica_grafico].sum().reset_index()
+        grp_atual = df_filtrado_geral[df_filtrado_geral["Ano_Prod_Int"] == ano_atual_sel].groupby("Mes_Num")[metrica_grafico].sum().reset_index()
+        grp_ant = df_filtrado_geral[df_filtrado_geral["Ano_Prod_Int"] == ano_anterior_sel].groupby("Mes_Num")[metrica_grafico].sum().reset_index()
 
         comp_df = base_meses.merge(grp_ant, on="Mes_Num", how="left").merge(grp_atual, on="Mes_Num", how="left", suffixes=("_Ant", "_Atual"))
         comp_df.fillna(0.0, inplace=True)
@@ -490,9 +557,9 @@ with aba_dashboard:
                 marker_color="#1e3a8a"
             ))
             fig_comp.update_layout(
-                title=f"{metrica_grafico} Mensal — {ano_anterior_sel} vs. {ano_atual_sel}",
+                title=f"{metrica_grafico} Mensal (Produção) — {ano_anterior_sel} vs. {ano_atual_sel}",
                 barmode="group",
-                xaxis_title="Mês (Início de Vigência)",
+                xaxis_title="Mês de Produção",
                 yaxis_title="Valor (R$)",
                 legend_title="Ano",
                 height=400,
@@ -511,7 +578,7 @@ with aba_dashboard:
             ))
             fig_cresc.update_layout(
                 title="Variação Percentual (%) Mês a Mês",
-                xaxis_title="Mês",
+                xaxis_title="Mês de Produção",
                 yaxis_title="Crescimento (%)",
                 height=400,
                 margin=dict(l=20, r=20, t=50, b=20)
@@ -575,12 +642,12 @@ with aba_dashboard:
         if busca_cliente:
             df_tabela = df_tabela[df_tabela["Nome do Cliente"].str.contains(busca_cliente, case=False, na=False)]
 
-        df_tabela = df_tabela.sort_values("Início de Vigência", ascending=False)
+        df_tabela = df_tabela.sort_values(["Ano_Prod_Int", "Mes_Num", "Início de Vigência"], ascending=[False, False, False])
 
         colunas_exibicao = [
-            "Status_Renovacao", "Nome do Cliente", "Data de Emissão", "Início de Vigência",
-            "Fim de Vigência", "Seguradora", "Corretor Responsável", "Prêmio Líquido",
-            "Percentual de Comissão (%)", "Valor da Comissão a Receber"
+            "Status_Renovacao", "Nome do Cliente", "Data de Emissão", "Mês de Produção", "Ano de Produção",
+            "Início de Vigência", "Fim de Vigência", "Seguradora", "Corretor Responsável",
+            "Prêmio Líquido", "Percentual de Comissão (%)", "Valor da Comissão a Receber"
         ]
 
         df_display = df_tabela[colunas_exibicao].copy()
