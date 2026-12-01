@@ -3,7 +3,10 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from datetime import datetime, date
+import requests
+import base64
 import io
+import os
 
 # ==========================================
 # CONFIGURAÇÃO DA PÁGINA
@@ -37,6 +40,78 @@ MESES_PT = {
 MESES_INV = {v: k for k, v in MESES_PT.items()}
 LISTA_MESES = list(MESES_PT.values())
 
+ARQUIVO_DADOS = "dados_carteira.csv"
+GITHUB_REPO = "biafinance-create/DASHBOARD-CCS-SEG"
+
+# ==========================================
+# CAMADA DE PERSISTÊNCIA (GITHUB + LOCAL)
+# ==========================================
+def carregar_dados_persistentes() -> pd.DataFrame:
+    """Carrega os dados salvos no GitHub (se token configurado) ou localmente."""
+    token = st.secrets.get("GITHUB_TOKEN", None)
+    if token:
+        url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{ARQUIVO_DADOS}"
+        headers = {"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"}
+        resp = requests.get(url, headers=headers)
+        if resp.status_code == 200:
+            conteudo_b64 = resp.json().get("content", "")
+            csv_texto = base64.b64decode(conteudo_b64).decode("utf-8-sig")
+            if csv_texto.strip():
+                df = pd.read_csv(io.StringIO(csv_texto), sep=";")
+                return padronizar_colunas_df(df)
+        return pd.DataFrame(columns=COLUNAS_PADRAO)
+
+    # Fallback local caso rode no PC sem secrets
+    if os.path.exists(ARQUIVO_DADOS):
+        df = pd.read_csv(ARQUIVO_DADOS, sep=";")
+        return padronizar_colunas_df(df)
+    return pd.DataFrame(columns=COLUNAS_PADRAO)
+
+def salvar_dados_persistentes(df: pd.DataFrame):
+    """Salva os dados permanentemente no GitHub (sobrevive a F5 e reinicializações)."""
+    df_salvar = df.copy()
+    for col_dt in ["Data de Emissão", "Início de Vigência", "Fim de Vigência"]:
+        if col_dt in df_salvar.columns and not df_salvar.empty:
+            df_salvar[col_dt] = pd.to_datetime(df_salvar[col_dt], errors="coerce").dt.strftime("%Y-%m-%d")
+
+    csv_buffer = df_salvar.to_csv(index=False, sep=";")
+    token = st.secrets.get("GITHUB_TOKEN", None)
+
+    if token:
+        url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{ARQUIVO_DADOS}"
+        headers = {"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"}
+        resp_get = requests.get(url, headers=headers)
+        sha = resp_get.json().get("sha") if resp_get.status_code == 200 else None
+
+        payload = {
+            "message": f"Atualização automática da carteira ({datetime.now().strftime('%d/%m/%Y %H:%M')})",
+            "content": base64.b64encode(csv_buffer.encode("utf-8-sig")).decode("utf-8"),
+            "branch": "main"
+        }
+        if sha:
+            payload["sha"] = sha
+
+        resp_put = requests.put(url, headers=headers, json=payload)
+        if resp_put.status_code not in (200, 201):
+            st.error(f"Erro ao sincronizar com o GitHub: {resp_put.json().get('message')}")
+    else:
+        df_salvar.to_csv(ARQUIVO_DADOS, index=False, sep=";", encoding="utf-8-sig")
+
+def padronizar_colunas_df(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return pd.DataFrame(columns=COLUNAS_PADRAO)
+    for col in COLUNAS_PADRAO:
+        if col not in df.columns:
+            df[col] = None
+    df = df[COLUNAS_PADRAO].copy()
+    for col_dt in ["Data de Emissão", "Início de Vigência", "Fim de Vigência"]:
+        df[col_dt] = pd.to_datetime(df[col_dt], errors="coerce")
+    df["Ano de Produção"] = pd.to_numeric(df["Ano de Produção"], errors="coerce").fillna(datetime.now().year).astype(int)
+    df["Prêmio Líquido"] = pd.to_numeric(df["Prêmio Líquido"], errors="coerce").fillna(0.0)
+    df["Percentual de Comissão (%)"] = pd.to_numeric(df["Percentual de Comissão (%)"], errors="coerce").fillna(0.0)
+    df["Valor da Comissão a Receber"] = pd.to_numeric(df["Valor da Comissão a Receber"], errors="coerce").fillna(0.0)
+    return df
+
 # ==========================================
 # FUNÇÕES AUXILIARES E CALLBACKS
 # ==========================================
@@ -46,24 +121,20 @@ def format_brl(valor: float) -> str:
     return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 def somar_um_ano(data_base: date) -> date:
-    """Soma exatamente 1 ano à data informada, tratando 29 de fevereiro."""
     try:
         return data_base.replace(year=data_base.year + 1)
     except ValueError:
         return data_base.replace(year=data_base.year + 1, day=28)
 
 def atualizar_producao_por_emissao():
-    """Atualiza Mês e Ano de Produção sempre que a Data de Emissão mudar."""
     dt_em = st.session_state.input_emissao
     st.session_state.input_mes_prod = MESES_PT[dt_em.month]
     st.session_state.input_ano_prod = int(dt_em.year)
 
 def atualizar_fim_vigencia():
-    """Atualiza o Fim de Vigência para +1 ano sempre que o Início de Vigência mudar."""
     st.session_state.input_fim_vig = somar_um_ano(st.session_state.input_inicio_vig)
 
 def adicionar_apolice_callback():
-    """Executa antes dos widgets serem renderizados, evitando erros de estado."""
     nome = st.session_state.input_cliente.strip()
     seg = st.session_state.input_seguradora.strip()
     corr = st.session_state.input_corretor.strip()
@@ -95,6 +166,7 @@ def adicionar_apolice_callback():
         [st.session_state.carteira_df, novo_registro],
         ignore_index=True
     )
+    salvar_dados_persistentes(st.session_state.carteira_df)
 
     hoje = date.today()
     st.session_state.input_cliente = ""
@@ -109,12 +181,12 @@ def adicionar_apolice_callback():
     st.session_state.input_fim_vig = somar_um_ano(hoje)
 
     st.session_state.msg_erro_cadastro = ""
-    st.session_state.msg_sucesso_cadastro = f"Apólice de **{nome}** adicionada com sucesso!"
+    st.session_state.msg_sucesso_cadastro = f"Apólice de **{nome}** salva permanentemente!"
 
-# Inicialização segura do session_state
+# Inicialização segura do session_state carregando dados salvos
 hoje_init = date.today()
 if "carteira_df" not in st.session_state:
-    st.session_state.carteira_df = pd.DataFrame(columns=COLUNAS_PADRAO)
+    st.session_state.carteira_df = carregar_dados_persistentes()
 if "input_cliente" not in st.session_state:
     st.session_state.input_cliente = ""
 if "input_seguradora" not in st.session_state:
@@ -166,36 +238,18 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
         df["Fim de Vigência"] = pd.to_datetime(df["Fim de Vigência"], dayfirst=True, errors="coerce")
         df["Fim de Vigência"] = df["Fim de Vigência"].fillna(df["Início de Vigência"] + pd.DateOffset(years=1))
 
-    # Mês e Ano de Produção (fallback para Início de Vigência caso ausente em importação)
-    if "Mês de Produção" not in df.columns:
-        df["Mês de Produção"] = df["Início de Vigência"].dt.month.map(MESES_PT)
-    else:
-        df["Mês de Produção"] = df["Mês de Produção"].fillna(df["Início de Vigência"].dt.month.map(MESES_PT))
+    df["Mês de Produção"] = df["Mês de Produção"].fillna(df["Início de Vigência"].dt.month.map(MESES_PT))
+    df["Ano de Produção"] = pd.to_numeric(df["Ano de Produção"], errors="coerce").fillna(df["Início de Vigência"].dt.year)
 
-    if "Ano de Produção" not in df.columns:
-        df["Ano de Produção"] = df["Início de Vigência"].dt.year
-    else:
-        df["Ano de Produção"] = pd.to_numeric(df["Ano de Produção"], errors="coerce").fillna(
-            df["Início de Vigência"].dt.year
-        )
-
-    df["Mes_Num"] = df["Mês de Produção"].apply(normalizar_mes_producao)
-    df["Mes_Num"] = df["Mes_Num"].fillna(df["Início de Vigência"].dt.month)
+    df["Mes_Num"] = df["Mês de Produção"].apply(normalizar_mes_producao).fillna(df["Início de Vigência"].dt.month)
     df["Mes_Nome"] = df["Mes_Num"].map(MESES_PT)
-    df["Ano_Prod_Int"] = pd.to_numeric(df["Ano de Produção"], errors="coerce").fillna(
-        df["Início de Vigência"].dt.year
-    ).astype("Int64")
+    df["Ano_Prod_Int"] = pd.to_numeric(df["Ano de Produção"], errors="coerce").fillna(df["Início de Vigência"].dt.year).astype("Int64")
 
     df["Prêmio Líquido"] = pd.to_numeric(df["Prêmio Líquido"], errors="coerce").fillna(0.0)
     df["Percentual de Comissão (%)"] = pd.to_numeric(df["Percentual de Comissão (%)"], errors="coerce").fillna(0.0)
-
-    if "Valor da Comissão a Receber" not in df.columns:
-        df["Valor da Comissão a Receber"] = df["Prêmio Líquido"] * (df["Percentual de Comissão (%)"] / 100.0)
-    else:
-        df["Valor da Comissão a Receber"] = pd.to_numeric(df["Valor da Comissão a Receber"], errors="coerce")
-        df["Valor da Comissão a Receber"] = df["Valor da Comissão a Receber"].fillna(
-            df["Prêmio Líquido"] * (df["Percentual de Comissão (%)"] / 100.0)
-        )
+    df["Valor da Comissão a Receber"] = pd.to_numeric(df["Valor da Comissão a Receber"], errors="coerce").fillna(
+        df["Prêmio Líquido"] * (df["Percentual de Comissão (%)"] / 100.0)
+    )
 
     df["Dias_Para_Vencer"] = (df["Fim de Vigência"] - hoje).dt.days
 
@@ -224,6 +278,9 @@ def exportar_excel(df_export: pd.DataFrame) -> bytes:
 # NAVEGAÇÃO POR ABAS
 # ==========================================
 st.title("🛡️ Gestão de Carteira & Renovações")
+
+if not st.secrets.get("GITHUB_TOKEN", None):
+    st.warning("⚠️ **Aviso de Armazenamento:** Configure o `GITHUB_TOKEN` nos *Secrets* do Streamlit Cloud para que seus dados fiquem salvos permanentemente ao recarregar a página.")
 
 aba_dashboard, aba_cadastro = st.tabs([
     "📊 Dashboard",
@@ -283,7 +340,6 @@ with aba_cadastro:
 
     st.markdown("---")
 
-    # Importação e Exportação em Lote
     col_imp, col_exp = st.columns(2)
     with col_imp:
         st.markdown("#### 📤 Importar Planilha Existente")
@@ -314,7 +370,7 @@ with aba_cadastro:
                     )
                     df_imp["Ano de Produção"] = pd.to_numeric(df_imp["Ano de Produção"], errors="coerce").fillna(
                         df_imp["Data de Emissão"].dt.year
-                    ).astype("Int64")
+                    ).astype(int)
 
                     df_imp["Prêmio Líquido"] = pd.to_numeric(df_imp["Prêmio Líquido"], errors="coerce").fillna(0.0)
                     df_imp["Percentual de Comissão (%)"] = pd.to_numeric(df_imp["Percentual de Comissão (%)"], errors="coerce").fillna(0.0)
@@ -326,14 +382,15 @@ with aba_cadastro:
                         [st.session_state.carteira_df, df_imp],
                         ignore_index=True
                     )
-                    st.success(f"{len(df_imp)} registros importados com sucesso!")
+                    salvar_dados_persistentes(st.session_state.carteira_df)
+                    st.success(f"{len(df_imp)} registros importados e salvos com sucesso!")
                     st.rerun()
                 except Exception as e:
                     st.error(f"Erro ao ler a planilha: {e}")
 
     with col_exp:
         st.markdown("#### 💾 Backup / Planilha Modelo")
-        st.caption("Baixe sua carteira atualizada em Excel para guardar seus dados ou usar como modelo de importação.")
+        st.caption("Baixe uma cópia de segurança em Excel a qualquer momento.")
         df_para_baixar = st.session_state.carteira_df.copy()
         if not df_para_baixar.empty:
             for col_dt in ["Data de Emissão", "Início de Vigência", "Fim de Vigência"]:
@@ -352,7 +409,7 @@ with aba_cadastro:
     if st.session_state.carteira_df.empty:
         st.info("Nenhum registro cadastrado ainda. Preencha o formulário acima ou importe uma planilha.")
     else:
-        st.caption("Você pode alterar qualquer célula diretamente na tabela abaixo ou selecionar linhas e apertar **Delete** no teclado para remover.")
+        st.caption("Altere qualquer célula diretamente na tabela abaixo ou selecione linhas e aperte **Delete** no teclado para remover, depois clique em **Salvar Edições**.")
         df_editado = st.data_editor(
             st.session_state.carteira_df,
             num_rows="dynamic",
@@ -378,12 +435,14 @@ with aba_cadastro:
                     (pd.to_numeric(df_editado["Percentual de Comissão (%)"], errors="coerce").fillna(0.0) / 100.0)
                 ).round(2)
                 st.session_state.carteira_df = df_editado
-                st.success("Alterações salvas!")
+                salvar_dados_persistentes(st.session_state.carteira_df)
+                st.success("Alterações salvas permanentemente!")
                 st.rerun()
 
         with col_clear:
             if st.button("🗑️ Limpar Toda a Base"):
                 st.session_state.carteira_df = pd.DataFrame(columns=COLUNAS_PADRAO)
+                salvar_dados_persistentes(st.session_state.carteira_df)
                 st.rerun()
 
 # ==========================================
