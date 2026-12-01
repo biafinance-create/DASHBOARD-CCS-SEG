@@ -20,6 +20,7 @@ st.set_page_config(
 
 COLUNAS_PADRAO = [
     "Nome do Cliente",
+    "Tipo de Documento",
     "Tipo de Negócio",
     "Data de Emissão",
     "Mês de Produção",
@@ -53,11 +54,14 @@ def padronizar_colunas_df(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
     for col in COLUNAS_PADRAO:
         if col not in df.columns:
-            if col == "Tipo de Negócio":
+            if col == "Tipo de Documento":
+                df[col] = "Apólice"
+            elif col == "Tipo de Negócio":
                 df[col] = "Seguro Novo"
             else:
                 df[col] = None
     df = df[COLUNAS_PADRAO].copy()
+    df["Tipo de Documento"] = df["Tipo de Documento"].fillna("Apólice")
     df["Tipo de Negócio"] = df["Tipo de Negócio"].fillna("Seguro Novo")
     for col_dt in ["Data de Emissão", "Início de Vigência", "Fim de Vigência"]:
         df[col_dt] = pd.to_datetime(df[col_dt], errors="coerce")
@@ -139,6 +143,22 @@ def atualizar_producao_por_emissao():
 def atualizar_fim_vigencia():
     st.session_state.input_fim_vig = somar_um_ano(st.session_state.input_inicio_vig)
 
+def preencher_endosso_cliente_existente():
+    """Quando o usuário escolhe 'Endosso' e seleciona um cliente da base, preenche dados da apólice ativa."""
+    cliente_sel = st.session_state.get("input_cliente_endosso_sel", "-- Digitar manualmente --")
+    if cliente_sel == "-- Digitar manualmente --":
+        return
+    df_base = padronizar_colunas_df(st.session_state.carteira_df)
+    df_cli = df_base[df_base["Nome do Cliente"] == cliente_sel].sort_values("Fim de Vigência", ascending=False)
+    if not df_cli.empty:
+        reg = df_cli.iloc[0]
+        st.session_state.input_cliente = str(reg["Nome do Cliente"])
+        st.session_state.input_seguradora = str(reg["Seguradora"])
+        st.session_state.input_corretor = str(reg["Corretor Responsável"])
+        st.session_state.input_pct = float(reg["Percentual de Comissão (%)"])
+        if pd.notna(reg["Fim de Vigência"]):
+            st.session_state.input_fim_vig = pd.to_datetime(reg["Fim de Vigência"]).date()
+
 def atualizar_ren_producao_por_emissao():
     dt_em = st.session_state.ren_emissao
     st.session_state.ren_mes_prod = MESES_PT[dt_em.month]
@@ -172,6 +192,7 @@ def adicionar_apolice_callback():
     nome = st.session_state.input_cliente.strip()
     seg = st.session_state.input_seguradora.strip()
     corr = st.session_state.input_corretor.strip()
+    tipo_doc = st.session_state.input_tipo_doc
 
     if not nome or not seg or not corr:
         st.session_state.msg_erro_cadastro = "Preencha os campos obrigatórios: Nome do Cliente, Seguradora e Corretor Responsável."
@@ -181,10 +202,12 @@ def adicionar_apolice_callback():
     premio = float(st.session_state.input_premio)
     pct = float(st.session_state.input_pct)
     comissao = round(premio * (pct / 100.0), 2)
+    tipo_negocio = "Endosso" if tipo_doc == "Endosso" else "Seguro Novo"
 
     novo_registro = pd.DataFrame([{
         "Nome do Cliente": nome,
-        "Tipo de Negócio": "Seguro Novo",
+        "Tipo de Documento": tipo_doc,
+        "Tipo de Negócio": tipo_negocio,
         "Data de Emissão": pd.to_datetime(st.session_state.input_emissao),
         "Mês de Produção": st.session_state.input_mes_prod,
         "Ano de Produção": int(st.session_state.input_ano_prod),
@@ -214,9 +237,11 @@ def adicionar_apolice_callback():
     st.session_state.input_ano_prod = int(hoje.year)
     st.session_state.input_inicio_vig = hoje
     st.session_state.input_fim_vig = somar_um_ano(hoje)
+    if "input_cliente_endosso_sel" in st.session_state:
+        st.session_state.input_cliente_endosso_sel = "-- Digitar manualmente --"
 
     st.session_state.msg_erro_cadastro = ""
-    st.session_state.msg_sucesso_cadastro = f"Apólice de **{nome}** salva permanentemente!"
+    st.session_state.msg_sucesso_cadastro = f"{tipo_doc} de **{nome}** salvo permanentemente!"
 
 def registrar_renovacao_callback():
     idx_sel = st.session_state.get("ren_apolice_idx", None)
@@ -240,6 +265,7 @@ def registrar_renovacao_callback():
 
     novo_registro_ren = pd.DataFrame([{
         "Nome do Cliente": nome_cliente,
+        "Tipo de Documento": "Apólice",
         "Tipo de Negócio": "Renovação",
         "Data de Emissão": pd.to_datetime(st.session_state.ren_emissao),
         "Mês de Produção": st.session_state.ren_mes_prod,
@@ -269,6 +295,8 @@ if "carteira_df" not in st.session_state:
 else:
     st.session_state.carteira_df = padronizar_colunas_df(st.session_state.carteira_df)
 
+if "input_tipo_doc" not in st.session_state:
+    st.session_state.input_tipo_doc = "Apólice"
 if "input_cliente" not in st.session_state:
     st.session_state.input_cliente = ""
 if "input_seguradora" not in st.session_state:
@@ -337,6 +365,7 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
 
     hoje = pd.Timestamp(datetime.now().date())
 
+    df["Tipo de Documento"] = df["Tipo de Documento"].fillna("Apólice")
     df["Tipo de Negócio"] = df["Tipo de Negócio"].fillna("Seguro Novo")
     df["Data de Emissão"] = pd.to_datetime(df["Data de Emissão"], dayfirst=True, errors="coerce")
     df["Início de Vigência"] = pd.to_datetime(df["Início de Vigência"], dayfirst=True, errors="coerce")
@@ -362,10 +391,15 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
 
     df["Dias_Para_Vencer"] = (df["Fim de Vigência"] - hoje).dt.days
 
-    max_fim_por_cliente = df.groupby("Nome do Cliente")["Fim de Vigência"].transform("max")
-    df["Ja_Renovada"] = df["Fim de Vigência"] < max_fim_por_cliente
+    # Considera apenas Apólices principais para determinar ciclos renovados
+    df_apolices_only = df[df["Tipo de Documento"] == "Apólice"]
+    max_fim_map = df_apolices_only.groupby("Nome do Cliente")["Fim de Vigência"].max().to_dict()
+    df["Max_Fim_Apolice"] = df["Nome do Cliente"].map(max_fim_map)
+    df["Ja_Renovada"] = (df["Tipo de Documento"] == "Apólice") & (df["Fim de Vigência"] < df["Max_Fim_Apolice"])
 
     def classificar_status(row):
+        if row["Tipo de Documento"] == "Endosso":
+            return "📄 Endosso"
         if row["Ja_Renovada"]:
             return "🔵 Renovada (Ciclo Anterior)"
         dias = row["Dias_Para_Vencer"]
@@ -384,11 +418,12 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 def gerar_comparativo_renovacoes(df: pd.DataFrame) -> pd.DataFrame:
-    """Cruza cada apólice renovada com o ciclo imediatamente anterior do mesmo segurado."""
-    if df.empty or len(df) < 2:
+    """Cruza cada apólice renovada com o ciclo imediatamente anterior do mesmo segurado (ignora endossos)."""
+    df_ap = df[df["Tipo de Documento"] == "Apólice"].copy()
+    if df_ap.empty or len(df_ap) < 2:
         return pd.DataFrame()
 
-    df_ord = df.sort_values(["Nome do Cliente", "Início de Vigência", "Data de Emissão"]).copy()
+    df_ord = df_ap.sort_values(["Nome do Cliente", "Início de Vigência", "Data de Emissão"]).copy()
     pares = []
 
     for cliente, grupo in df_ord.groupby("Nome do Cliente", sort=False):
@@ -453,7 +488,7 @@ aba_dashboard, aba_cadastro, aba_renovacoes = st.tabs([
 # ABA 2: LANÇAR / GERENCIAR DADOS
 # ==========================================
 with aba_cadastro:
-    st.subheader("Cadastrar Nova Apólice (Seguro Novo)")
+    st.subheader("Cadastrar Novo Lançamento (Apólice ou Endosso)")
 
     if st.session_state.msg_erro_cadastro:
         st.error(st.session_state.msg_erro_cadastro)
@@ -461,6 +496,25 @@ with aba_cadastro:
         st.success(st.session_state.msg_sucesso_cadastro)
 
     with st.container(border=True):
+        st.radio(
+            "Tipo de Documento *",
+            options=["Apólice", "Endosso"],
+            horizontal=True,
+            key="input_tipo_doc"
+        )
+
+        # Atalho inteligente se for Endosso: permite puxar segurado já cadastrado
+        if st.session_state.input_tipo_doc == "Endosso" and not st.session_state.carteira_df.empty:
+            clientes_existentes = ["-- Digitar manualmente --"] + sorted(
+                st.session_state.carteira_df["Nome do Cliente"].dropna().unique().tolist()
+            )
+            st.selectbox(
+                "🔎 Puxar dados de segurado já cadastrado (opcional):",
+                options=clientes_existentes,
+                key="input_cliente_endosso_sel",
+                on_change=preencher_endosso_cliente_existente
+            )
+
         c1, c2, c3 = st.columns(3)
         with c1:
             st.text_input("Nome do Cliente *", placeholder="Ex: Empresa ABC Ltda", key="input_cliente")
@@ -493,12 +547,13 @@ with aba_cadastro:
                 format="DD/MM/YYYY",
                 key="input_fim_vig"
             )
-            st.number_input("Prêmio Líquido (R$) *", min_value=0.0, step=100.0, format="%.2f", key="input_premio")
+            st.number_input("Prêmio Líquido (R$) *", step=100.0, format="%.2f", key="input_premio", help="Para endosso de restituição/cancelamento, pode lançar valor negativo.")
             st.number_input("Percentual de Comissão (%) *", min_value=0.0, max_value=100.0, step=0.5, format="%.2f", key="input_pct")
             comissao_calculada = round(st.session_state.input_premio * (st.session_state.input_pct / 100.0), 2)
             st.markdown(f"Comissão calculada automaticamente: **{format_brl(comissao_calculada)}**")
 
-        st.button("✅ Adicionar à Carteira", type="primary", on_click=adicionar_apolice_callback)
+        texto_botao = "✅ Adicionar Apólice à Carteira" if st.session_state.input_tipo_doc == "Apólice" else "✅ Adicionar Endosso à Carteira"
+        st.button(texto_botao, type="primary", on_click=adicionar_apolice_callback)
 
     st.markdown("---")
 
@@ -519,9 +574,15 @@ with aba_cadastro:
 
                     for col in COLUNAS_PADRAO:
                         if col not in df_imp.columns:
-                            df_imp[col] = "Seguro Novo" if col == "Tipo de Negócio" else None
+                            if col == "Tipo de Documento":
+                                df_imp[col] = "Apólice"
+                            elif col == "Tipo de Negócio":
+                                df_imp[col] = "Seguro Novo"
+                            else:
+                                df_imp[col] = None
 
                     df_imp = df_imp[COLUNAS_PADRAO].copy()
+                    df_imp["Tipo de Documento"] = df_imp["Tipo de Documento"].fillna("Apólice")
                     df_imp["Tipo de Negócio"] = df_imp["Tipo de Negócio"].fillna("Seguro Novo")
                     df_imp["Data de Emissão"] = pd.to_datetime(df_imp["Data de Emissão"], dayfirst=True, errors="coerce")
                     df_imp["Início de Vigência"] = pd.to_datetime(df_imp["Início de Vigência"], dayfirst=True, errors="coerce")
@@ -578,7 +639,8 @@ with aba_cadastro:
             num_rows="dynamic",
             use_container_width=True,
             column_config={
-                "Tipo de Negócio": st.column_config.SelectboxColumn("Tipo de Negócio", options=["Seguro Novo", "Renovação"]),
+                "Tipo de Documento": st.column_config.SelectboxColumn("Tipo de Documento", options=["Apólice", "Endosso"]),
+                "Tipo de Negócio": st.column_config.SelectboxColumn("Tipo de Negócio", options=["Seguro Novo", "Renovação", "Endosso"]),
                 "Data de Emissão": st.column_config.DateColumn("Data de Emissão", format="DD/MM/YYYY"),
                 "Mês de Produção": st.column_config.SelectboxColumn("Mês de Produção", options=LISTA_MESES),
                 "Ano de Produção": st.column_config.NumberColumn("Ano de Produção", format="%d"),
@@ -621,10 +683,12 @@ with aba_renovacoes:
     if st.session_state.msg_sucesso_renovacao:
         st.success(st.session_state.msg_sucesso_renovacao)
 
-    if st.session_state.carteira_df.empty:
-        st.info("📭 Nenhum segurado cadastrado na carteira ainda. Cadastre primeiro na aba **➕ Lançar / Gerenciar Dados**.")
+    df_base_ren_all = padronizar_colunas_df(st.session_state.carteira_df)
+    df_base_ren = df_base_ren_all[df_base_ren_all["Tipo de Documento"] == "Apólice"].copy()
+
+    if df_base_ren.empty:
+        st.info("📭 Nenhuma apólice cadastrada na carteira ainda. Cadastre primeiro na aba **➕ Lançar / Gerenciar Dados**.")
     else:
-        df_base_ren = padronizar_colunas_df(st.session_state.carteira_df)
         df_base_ren["_dt_ord"] = pd.to_datetime(df_base_ren["Fim de Vigência"], errors="coerce")
         df_ultimos = (
             df_base_ren.sort_values("_dt_ord", ascending=False)
@@ -632,7 +696,6 @@ with aba_renovacoes:
             .sort_values("Nome do Cliente")
         )
 
-        # Campo de busca com lupa pelo nome do segurado
         busca_ren_nome = st.text_input(
             "🔎 Buscar segurado pelo nome:",
             placeholder="Digite o nome ou parte do nome do segurado...",
@@ -664,7 +727,6 @@ with aba_renovacoes:
                 on_change=carregar_dados_cliente_renovacao
             )
 
-            # Atualiza automaticamente se mudou o item selecionado (ex.: após filtrar pela lupa)
             if idx_selecionado is not None and st.session_state.ren_idx_carregado != idx_selecionado:
                 preencher_campos_renovacao_por_idx(idx_selecionado)
 
@@ -782,6 +844,13 @@ with aba_dashboard:
             default=list(MESES_PT.keys())
         )
 
+        docs_unicos = sorted(df["Tipo de Documento"].dropna().unique())
+        docs_sel = st.sidebar.multiselect(
+            "Tipo de Documento",
+            options=docs_unicos,
+            default=docs_unicos
+        )
+
         tipos_unicos = sorted(df["Tipo de Negócio"].dropna().unique())
         tipos_sel = st.sidebar.multiselect(
             "Tipo de Negócio",
@@ -812,6 +881,7 @@ with aba_dashboard:
 
         df_filtrado_geral = df[
             (df["Mes_Num"].isin(meses_sel)) &
+            (df["Tipo de Documento"].isin(docs_sel)) &
             (df["Tipo de Negócio"].isin(tipos_sel)) &
             (df["Seguradora"].isin(seguradoras_sel)) &
             (df["Corretor Responsável"].isin(corretores_sel))
@@ -842,7 +912,9 @@ with aba_dashboard:
 
         comissao_media_pct = (comissao_atual / premio_atual * 100) if premio_atual > 0 else 0.0
 
+        # Alertas olham apenas para Apólices principais não renovadas vencendo em até 10 dias
         alertas_10_dias = df[
+            (df["Tipo de Documento"] == "Apólice") &
             (~df["Ja_Renovada"]) &
             (df["Dias_Para_Vencer"] >= 0) &
             (df["Dias_Para_Vencer"] <= 10) &
@@ -868,9 +940,9 @@ with aba_dashboard:
 
         with col3:
             st.metric(
-                label="Comissão Média / Apólices",
+                label="Comissão Média / Registros",
                 value=f"{comissao_media_pct:.2f}%",
-                delta=f"{len(df_ano_atual)} apólices na produção",
+                delta=f"{len(df_ano_atual)} lançamentos na produção",
                 delta_color="off"
             )
 
@@ -1077,9 +1149,9 @@ with aba_dashboard:
                         df_tipo_chart,
                         names="Tipo de Negócio",
                         values="Prêmio Líquido",
-                        title=f"Composição da Produção ({ano_atual_sel}): Seguro Novo vs. Renovação",
+                        title=f"Composição da Produção ({ano_atual_sel}): Seguro Novo, Renovação e Endosso",
                         hole=0.45,
-                        color_discrete_map={"Seguro Novo": "#1e3a8a", "Renovação": "#0d9488"}
+                        color_discrete_map={"Seguro Novo": "#1e3a8a", "Renovação": "#0d9488", "Endosso": "#d97706"}
                     )
                     fig_tipo.update_layout(height=360, margin=dict(l=20, r=20, t=50, b=20))
                     st.plotly_chart(fig_tipo, use_container_width=True)
@@ -1154,7 +1226,7 @@ with aba_dashboard:
         df_tabela = df_tabela.sort_values(["Ano_Prod_Int", "Mes_Num", "Início de Vigência"], ascending=[False, False, False])
 
         colunas_exibicao = [
-            "Status_Renovacao", "Tipo de Negócio", "Nome do Cliente", "Data de Emissão",
+            "Status_Renovacao", "Tipo de Documento", "Tipo de Negócio", "Nome do Cliente", "Data de Emissão",
             "Mês de Produção", "Ano de Produção", "Início de Vigência", "Fim de Vigência",
             "Seguradora", "Corretor Responsável", "Prêmio Líquido",
             "Percentual de Comissão (%)", "Valor da Comissão a Receber"
