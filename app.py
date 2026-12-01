@@ -182,7 +182,6 @@ def adicionar_apolice_callback():
     st.session_state.msg_erro_cadastro = ""
     st.session_state.msg_sucesso_cadastro = f"Apólice de **{nome}** salva permanentemente!"
 
-# Inicialização segura do session_state carregando dados salvos
 hoje_init = date.today()
 if "carteira_df" not in st.session_state:
     st.session_state.carteira_df = carregar_dados_persistentes()
@@ -237,12 +236,12 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
         df["Fim de Vigência"] = pd.to_datetime(df["Fim de Vigência"], dayfirst=True, errors="coerce")
         df["Fim de Vigência"] = df["Fim de Vigência"].fillna(df["Início de Vigência"] + pd.DateOffset(years=1))
 
-    df["Mês de Produção"] = df["Mês de Produção"].fillna(df["Início de Vigência"].dt.month.map(MESES_PT))
-    df["Ano de Produção"] = pd.to_numeric(df["Ano de Produção"], errors="coerce").fillna(df["Início de Vigência"].dt.year)
+    df["Mês de Produção"] = df["Mês de Produção"].fillna(df["Data de Emissão"].dt.month.map(MESES_PT))
+    df["Ano de Produção"] = pd.to_numeric(df["Ano de Produção"], errors="coerce").fillna(df["Data de Emissão"].dt.year)
 
-    df["Mes_Num"] = df["Mês de Produção"].apply(normalizar_mes_producao).fillna(df["Início de Vigência"].dt.month)
+    df["Mes_Num"] = df["Mês de Produção"].apply(normalizar_mes_producao).fillna(df["Data de Emissão"].dt.month)
     df["Mes_Nome"] = df["Mes_Num"].map(MESES_PT)
-    df["Ano_Prod_Int"] = pd.to_numeric(df["Ano de Produção"], errors="coerce").fillna(df["Início de Vigência"].dt.year).astype("Int64")
+    df["Ano_Prod_Int"] = pd.to_numeric(df["Ano de Produção"], errors="coerce").fillna(df["Data de Emissão"].dt.year).astype("Int64")
 
     df["Prêmio Líquido"] = pd.to_numeric(df["Prêmio Líquido"], errors="coerce").fillna(0.0)
     df["Percentual de Comissão (%)"] = pd.to_numeric(df["Percentual de Comissão (%)"], errors="coerce").fillna(0.0)
@@ -459,8 +458,14 @@ with aba_dashboard:
         if not anos_disponiveis:
             anos_disponiveis = [datetime.now().year]
 
-        ano_atual_sel = st.sidebar.selectbox("Ano de Produção (Referência KPIs/Gráficos)", anos_disponiveis, index=0)
-        ano_anterior_sel = ano_atual_sel - 1
+        ano_atual_sel = st.sidebar.selectbox("Ano Principal (KPIs e Gráficos)", anos_disponiveis, index=0)
+
+        # Opções reais de anos para comparação baseadas apenas nos anos cadastrados
+        opcoes_ano_comp = [a for a in anos_disponiveis if a != ano_atual_sel]
+        if opcoes_ano_comp:
+            ano_anterior_sel = st.sidebar.selectbox("Comparar com o Ano", opcoes_ano_comp, index=0)
+        else:
+            ano_anterior_sel = None
 
         meses_sel = st.sidebar.multiselect(
             "Mês de Produção",
@@ -501,16 +506,22 @@ with aba_dashboard:
             (df_filtrado_geral["Status_Renovacao"].isin(status_sel))
         ]
 
-        df_ano_anterior = df_filtrado_geral[df_filtrado_geral["Ano_Prod_Int"] == ano_anterior_sel]
+        df_ano_anterior = (
+            df_filtrado_geral[df_filtrado_geral["Ano_Prod_Int"] == ano_anterior_sel]
+            if ano_anterior_sel is not None else pd.DataFrame(columns=df.columns)
+        )
 
-        st.caption(f"Organização mensal por **Mês/Ano de Produção** | Comparativo **{ano_atual_sel} vs. {ano_anterior_sel}**")
+        if ano_anterior_sel is not None:
+            st.caption(f"Organização mensal pelas datas lançadas na produção | Comparativo **{ano_atual_sel} vs. {ano_anterior_sel}**")
+        else:
+            st.caption(f"Organização mensal pelas datas lançadas na produção | Ano **{ano_atual_sel}**")
 
         premio_atual = df_ano_atual["Prêmio Líquido"].sum()
-        premio_ant = df_ano_anterior["Prêmio Líquido"].sum()
+        premio_ant = df_ano_anterior["Prêmio Líquido"].sum() if ano_anterior_sel is not None else 0.0
         delta_premio = ((premio_atual - premio_ant) / premio_ant * 100) if premio_ant > 0 else 0.0
 
         comissao_atual = df_ano_atual["Valor da Comissão a Receber"].sum()
-        comissao_ant = df_ano_anterior["Valor da Comissão a Receber"].sum()
+        comissao_ant = df_ano_anterior["Valor da Comissão a Receber"].sum() if ano_anterior_sel is not None else 0.0
         delta_comissao = ((comissao_atual - comissao_ant) / comissao_ant * 100) if comissao_ant > 0 else 0.0
 
         comissao_media_pct = (comissao_atual / premio_atual * 100) if premio_atual > 0 else 0.0
@@ -528,14 +539,14 @@ with aba_dashboard:
             st.metric(
                 label=f"Prêmio Líquido ({ano_atual_sel})",
                 value=format_brl(premio_atual),
-                delta=f"{delta_premio:+.1f}% vs {ano_anterior_sel}" if premio_ant > 0 else "Sem base anterior"
+                delta=f"{delta_premio:+.1f}% vs {ano_anterior_sel}" if (ano_anterior_sel and premio_ant > 0) else "Base atual"
             )
 
         with col2:
             st.metric(
                 label=f"Comissão a Receber ({ano_atual_sel})",
                 value=format_brl(comissao_atual),
-                delta=f"{delta_comissao:+.1f}% vs {ano_anterior_sel}" if comissao_ant > 0 else "Sem base anterior"
+                delta=f"{delta_comissao:+.1f}% vs {ano_anterior_sel}" if (ano_anterior_sel and comissao_ant > 0) else "Base atual"
             )
 
         with col3:
@@ -576,80 +587,139 @@ with aba_dashboard:
 
         st.markdown("---")
 
-        st.subheader(f"📈 Comparativo de Crescimento Mês a Mês ({ano_anterior_sel} vs. {ano_atual_sel})")
+        # ==========================================
+        # COMPARATIVO DE CRESCIMENTO (BASEADO APENAS NAS DATAS LANÇADAS)
+        # ==========================================
+        titulo_comp = (
+            f"📈 Comparativo de Crescimento Mês a Mês ({ano_anterior_sel} vs. {ano_atual_sel})"
+            if ano_anterior_sel is not None else f"📈 Evolução Mensal da Produção ({ano_atual_sel})"
+        )
+        st.subheader(titulo_comp)
 
         metrica_grafico = st.radio(
-            "Selecione o indicador para comparação:",
+            "Selecione o indicador para análise:",
             ["Prêmio Líquido", "Valor da Comissão a Receber"],
             horizontal=True
         )
 
-        base_meses = pd.DataFrame({"Mes_Num": range(1, 13), "Mês": [MESES_PT[m] for m in range(1, 13)]})
-
         grp_atual = df_filtrado_geral[df_filtrado_geral["Ano_Prod_Int"] == ano_atual_sel].groupby("Mes_Num")[metrica_grafico].sum().reset_index()
-        grp_ant = df_filtrado_geral[df_filtrado_geral["Ano_Prod_Int"] == ano_anterior_sel].groupby("Mes_Num")[metrica_grafico].sum().reset_index()
 
-        comp_df = base_meses.merge(grp_ant, on="Mes_Num", how="left").merge(grp_atual, on="Mes_Num", how="left", suffixes=("_Ant", "_Atual"))
-        comp_df.fillna(0.0, inplace=True)
+        if ano_anterior_sel is not None:
+            grp_ant = df_filtrado_geral[df_filtrado_geral["Ano_Prod_Int"] == ano_anterior_sel].groupby("Mes_Num")[metrica_grafico].sum().reset_index()
+            meses_com_lancamento = sorted(set(grp_atual["Mes_Num"]).union(set(grp_ant["Mes_Num"])))
+        else:
+            grp_ant = pd.DataFrame(columns=["Mes_Num", metrica_grafico])
+            meses_com_lancamento = sorted(set(grp_atual["Mes_Num"]))
 
-        comp_df["Crescimento (%)"] = comp_df.apply(
-            lambda r: ((r[f"{metrica_grafico}_Atual"] - r[f"{metrica_grafico}_Ant"]) / r[f"{metrica_grafico}_Ant"] * 100)
-            if r[f"{metrica_grafico}_Ant"] > 0 else (100.0 if r[f"{metrica_grafico}_Atual"] > 0 else 0.0),
-            axis=1
-        )
+        if not meses_com_lancamento:
+            st.info("Nenhum lançamento encontrado para os filtros selecionados.")
+        else:
+            base_meses_reais = pd.DataFrame({
+                "Mes_Num": meses_com_lancamento,
+                "Mês": [MESES_PT[m] for m in meses_com_lancamento]
+            })
 
-        col_g1, col_g2 = st.columns([3, 2])
-
-        with col_g1:
-            fig_comp = go.Figure()
-            fig_comp.add_trace(go.Bar(
-                x=comp_df["Mês"],
-                y=comp_df[f"{metrica_grafico}_Ant"],
-                name=str(ano_anterior_sel),
-                marker_color="#94a3b8"
-            ))
-            fig_comp.add_trace(go.Bar(
-                x=comp_df["Mês"],
-                y=comp_df[f"{metrica_grafico}_Atual"],
-                name=str(ano_atual_sel),
-                marker_color="#1e3a8a"
-            ))
-            fig_comp.update_layout(
-                title=f"{metrica_grafico} Mensal (Produção) — {ano_anterior_sel} vs. {ano_atual_sel}",
-                barmode="group",
-                xaxis_title="Mês de Produção",
-                yaxis_title="Valor (R$)",
-                legend_title="Ano",
-                height=400,
-                margin=dict(l=20, r=20, t=50, b=20)
+            comp_df = (
+                base_meses_reais
+                .merge(grp_ant, on="Mes_Num", how="left")
+                .merge(grp_atual, on="Mes_Num", how="left", suffixes=("_Ant", "_Atual"))
             )
-            st.plotly_chart(fig_comp, use_container_width=True)
+            comp_df.fillna(0.0, inplace=True)
 
-        with col_g2:
-            cores_cresc = ["#16a34a" if v >= 0 else "#dc2626" for v in comp_df["Crescimento (%)"]]
-            fig_cresc = go.Figure(go.Bar(
-                x=comp_df["Mês"],
-                y=comp_df["Crescimento (%)"],
-                marker_color=cores_cresc,
-                text=[f"{v:+.1f}%" for v in comp_df["Crescimento (%)"]],
-                textposition="outside"
-            ))
-            fig_cresc.update_layout(
-                title="Variação Percentual (%) Mês a Mês",
-                xaxis_title="Mês de Produção",
-                yaxis_title="Crescimento (%)",
-                height=400,
-                margin=dict(l=20, r=20, t=50, b=20)
-            )
-            st.plotly_chart(fig_cresc, use_container_width=True)
+            if ano_anterior_sel is not None:
+                def calcular_variacao_real(row):
+                    v_ant = row[f"{metrica_grafico}_Ant"]
+                    v_atu = row[f"{metrica_grafico}_Atual"]
+                    if v_ant > 0 and v_atu > 0:
+                        return ((v_atu - v_ant) / v_ant) * 100
+                    elif v_ant > 0 and v_atu == 0:
+                        return -100.0
+                    else:
+                        return None
 
-        with st.expander("📋 Ver Tabela Detalhada do Comparativo Mensal"):
-            tabela_yoy = comp_df[["Mês", f"{metrica_grafico}_Ant", f"{metrica_grafico}_Atual", "Crescimento (%)"]].copy()
-            tabela_yoy.columns = ["Mês", f"{ano_anterior_sel} (R$)", f"{ano_atual_sel} (R$)", "Crescimento (%)"]
-            tabela_yoy[f"{ano_anterior_sel} (R$)"] = tabela_yoy[f"{ano_anterior_sel} (R$)"].apply(format_brl)
-            tabela_yoy[f"{ano_atual_sel} (R$)"] = tabela_yoy[f"{ano_atual_sel} (R$)"].apply(format_brl)
-            tabela_yoy["Crescimento (%)"] = tabela_yoy["Crescimento (%)"].apply(lambda x: f"{x:+.2f}%")
-            st.dataframe(tabela_yoy, use_container_width=True, hide_index=True)
+                comp_df["Crescimento (%)"] = comp_df.apply(calcular_variacao_real, axis=1)
+
+                col_g1, col_g2 = st.columns([3, 2])
+
+                with col_g1:
+                    fig_comp = go.Figure()
+                    fig_comp.add_trace(go.Bar(
+                        x=comp_df["Mês"],
+                        y=comp_df[f"{metrica_grafico}_Ant"],
+                        name=str(ano_anterior_sel),
+                        marker_color="#94a3b8",
+                        text=[format_brl(v) if v > 0 else "" for v in comp_df[f"{metrica_grafico}_Ant"]],
+                        textposition="auto"
+                    ))
+                    fig_comp.add_trace(go.Bar(
+                        x=comp_df["Mês"],
+                        y=comp_df[f"{metrica_grafico}_Atual"],
+                        name=str(ano_atual_sel),
+                        marker_color="#1e3a8a",
+                        text=[format_brl(v) if v > 0 else "" for v in comp_df[f"{metrica_grafico}_Atual"]],
+                        textposition="auto"
+                    ))
+                    fig_comp.update_layout(
+                        title=f"{metrica_grafico} por Mês Lançado — {ano_anterior_sel} vs. {ano_atual_sel}",
+                        barmode="group",
+                        xaxis_title="Mês de Produção Lançado",
+                        yaxis_title="Valor (R$)",
+                        legend_title="Ano",
+                        height=400,
+                        margin=dict(l=20, r=20, t=50, b=20)
+                    )
+                    st.plotly_chart(fig_comp, use_container_width=True)
+
+                with col_g2:
+                    df_var_valida = comp_df.dropna(subset=["Crescimento (%)"])
+                    if df_var_valida.empty:
+                        st.info(f"Ainda não há meses em comum lançados entre {ano_anterior_sel} e {ano_atual_sel} para calcular a variação percentual.")
+                    else:
+                        cores_cresc = ["#16a34a" if v >= 0 else "#dc2626" for v in df_var_valida["Crescimento (%)"]]
+                        fig_cresc = go.Figure(go.Bar(
+                            x=df_var_valida["Mês"],
+                            y=df_var_valida["Crescimento (%)"],
+                            marker_color=cores_cresc,
+                            text=[f"{v:+.1f}%" for v in df_var_valida["Crescimento (%)"]],
+                            textposition="outside"
+                        ))
+                        fig_cresc.update_layout(
+                            title=f"Variação (%) nos Meses Comparáveis ({ano_anterior_sel} → {ano_atual_sel})",
+                            xaxis_title="Mês de Produção",
+                            yaxis_title="Crescimento (%)",
+                            height=400,
+                            margin=dict(l=20, r=20, t=50, b=20)
+                        )
+                        st.plotly_chart(fig_cresc, use_container_width=True)
+
+                with st.expander("📋 Ver Tabela Detalhada do Comparativo Mensal"):
+                    tabela_yoy = comp_df[["Mês", f"{metrica_grafico}_Ant", f"{metrica_grafico}_Atual", "Crescimento (%)"]].copy()
+                    tabela_yoy.columns = ["Mês", f"{ano_anterior_sel} (R$)", f"{ano_atual_sel} (R$)", "Crescimento (%)"]
+                    tabela_yoy[f"{ano_anterior_sel} (R$)"] = tabela_yoy[f"{ano_anterior_sel} (R$)"].apply(format_brl)
+                    tabela_yoy[f"{ano_atual_sel} (R$)"] = tabela_yoy[f"{ano_atual_sel} (R$)"].apply(format_brl)
+                    tabela_yoy["Crescimento (%)"] = tabela_yoy["Crescimento (%)"].apply(
+                        lambda x: f"{x:+.2f}%" if pd.notna(x) else "Sem base no ano anterior"
+                    )
+                    st.dataframe(tabela_yoy, use_container_width=True, hide_index=True)
+
+            else:
+                # Quando há apenas 1 ano cadastrado na base até o momento
+                fig_unico = go.Figure(go.Bar(
+                    x=comp_df["Mês"],
+                    y=comp_df[f"{metrica_grafico}_Atual"],
+                    name=str(ano_atual_sel),
+                    marker_color="#1e3a8a",
+                    text=[format_brl(v) for v in comp_df[f"{metrica_grafico}_Atual"]],
+                    textposition="auto"
+                ))
+                fig_unico.update_layout(
+                    title=f"{metrica_grafico} por Mês Lançado — {ano_atual_sel}",
+                    xaxis_title="Mês de Produção Lançado",
+                    yaxis_title="Valor (R$)",
+                    height=400,
+                    margin=dict(l=20, r=20, t=50, b=20)
+                )
+                st.plotly_chart(fig_unico, use_container_width=True)
 
         st.markdown("---")
 
