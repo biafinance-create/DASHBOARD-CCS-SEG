@@ -33,12 +33,8 @@ MESES_PT = {
     9: "Set", 10: "Out", 11: "Nov", 12: "Dez"
 }
 
-# Inicializa a carteira vazia na sessão
-if "carteira_df" not in st.session_state:
-    st.session_state.carteira_df = pd.DataFrame(columns=COLUNAS_PADRAO)
-
 # ==========================================
-# FUNÇÕES AUXILIARES
+# FUNÇÕES AUXILIARES E CALLBACKS
 # ==========================================
 def format_brl(valor: float) -> str:
     if pd.isna(valor):
@@ -53,14 +49,77 @@ def somar_um_ano(data_base: date) -> date:
         return data_base.replace(year=data_base.year + 1, day=28)
 
 def atualizar_fim_vigencia():
-    """Callback disparado sempre que o Início de Vigência é alterado."""
+    """Atualiza o Fim de Vigência para +1 ano sempre que o Início de Vigência mudar."""
     st.session_state.input_fim_vig = somar_um_ano(st.session_state.input_inicio_vig)
 
-# Inicialização dos campos do formulário no session_state
+def adicionar_apolice_callback():
+    """Executa antes dos widgets serem renderizados, evitando StreamlitWidgetAlreadyInstantiatedError."""
+    nome = st.session_state.input_cliente.strip()
+    seg = st.session_state.input_seguradora.strip()
+    corr = st.session_state.input_corretor.strip()
+
+    if not nome or not seg or not corr:
+        st.session_state.msg_erro_cadastro = "Preencha os campos obrigatórios: Nome do Cliente, Seguradora e Corretor Responsável."
+        st.session_state.msg_sucesso_cadastro = ""
+        return
+
+    premio = float(st.session_state.input_premio)
+    pct = float(st.session_state.input_pct)
+    comissao = round(premio * (pct / 100.0), 2)
+
+    novo_registro = pd.DataFrame([{
+        "Nome do Cliente": nome,
+        "Data de Emissão": pd.to_datetime(st.session_state.input_emissao),
+        "Início de Vigência": pd.to_datetime(st.session_state.input_inicio_vig),
+        "Fim de Vigência": pd.to_datetime(st.session_state.input_fim_vig),
+        "Seguradora": seg,
+        "Corretor Responsável": corr,
+        "Prêmio Líquido": premio,
+        "Percentual de Comissão (%)": pct,
+        "Valor da Comissão a Receber": comissao
+    }])
+
+    st.session_state.carteira_df = pd.concat(
+        [st.session_state.carteira_df, novo_registro],
+        ignore_index=True
+    )
+
+    # Limpa os campos com segurança antes da próxima renderização
+    st.session_state.input_cliente = ""
+    st.session_state.input_seguradora = ""
+    st.session_state.input_corretor = ""
+    st.session_state.input_premio = 0.0
+    st.session_state.input_pct = 0.0
+    st.session_state.input_emissao = date.today()
+    st.session_state.input_inicio_vig = date.today()
+    st.session_state.input_fim_vig = somar_um_ano(date.today())
+
+    st.session_state.msg_erro_cadastro = ""
+    st.session_state.msg_sucesso_cadastro = f"Apólice de **{nome}** adicionada com sucesso!"
+
+# Inicialização segura do session_state
+if "carteira_df" not in st.session_state:
+    st.session_state.carteira_df = pd.DataFrame(columns=COLUNAS_PADRAO)
+if "input_cliente" not in st.session_state:
+    st.session_state.input_cliente = ""
+if "input_seguradora" not in st.session_state:
+    st.session_state.input_seguradora = ""
+if "input_corretor" not in st.session_state:
+    st.session_state.input_corretor = ""
+if "input_emissao" not in st.session_state:
+    st.session_state.input_emissao = date.today()
 if "input_inicio_vig" not in st.session_state:
     st.session_state.input_inicio_vig = date.today()
 if "input_fim_vig" not in st.session_state:
-    st.session_state.input_fim_vig = somar_um_ano(st.session_state.input_inicio_vig)
+    st.session_state.input_fim_vig = somar_um_ano(date.today())
+if "input_premio" not in st.session_state:
+    st.session_state.input_premio = 0.0
+if "input_pct" not in st.session_state:
+    st.session_state.input_pct = 0.0
+if "msg_erro_cadastro" not in st.session_state:
+    st.session_state.msg_erro_cadastro = ""
+if "msg_sucesso_cadastro" not in st.session_state:
+    st.session_state.msg_sucesso_cadastro = ""
 
 def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
@@ -131,63 +190,39 @@ aba_dashboard, aba_cadastro = st.tabs([
 with aba_cadastro:
     st.subheader("Cadastrar Nova Apólice")
 
+    if st.session_state.msg_erro_cadastro:
+        st.error(st.session_state.msg_erro_cadastro)
+    if st.session_state.msg_sucesso_cadastro:
+        st.success(st.session_state.msg_sucesso_cadastro)
+
     with st.container(border=True):
         c1, c2, c3 = st.columns(3)
         with c1:
-            nome_cliente = st.text_input("Nome do Cliente *", placeholder="Ex: Empresa ABC Ltda", key="input_cliente")
-            seguradora = st.text_input("Seguradora *", placeholder="Ex: Porto Seguro", key="input_seguradora")
-            corretor = st.text_input("Corretor Responsável *", placeholder="Ex: Beatriz", key="input_corretor")
+            st.text_input("Nome do Cliente *", placeholder="Ex: Empresa ABC Ltda", key="input_cliente")
+            st.text_input("Seguradora *", placeholder="Ex: Porto Seguro", key="input_seguradora")
+            st.text_input("Corretor Responsável *", placeholder="Ex: Beatriz", key="input_corretor")
 
         with c2:
-            data_emissao = st.date_input("Data de Emissão *", value=date.today(), format="DD/MM/YYYY", key="input_emissao")
-            inicio_vigencia = st.date_input(
+            st.date_input("Data de Emissão *", format="DD/MM/YYYY", key="input_emissao")
+            st.date_input(
                 "Início de Vigência *",
                 format="DD/MM/YYYY",
                 key="input_inicio_vig",
                 on_change=atualizar_fim_vigencia
             )
-            fim_vigencia = st.date_input(
+            st.date_input(
                 "Fim de Vigência * (automático +1 ano, editável)",
                 format="DD/MM/YYYY",
                 key="input_fim_vig"
             )
 
         with c3:
-            premio_liquido = st.number_input("Prêmio Líquido (R$) *", min_value=0.0, step=100.0, format="%.2f", key="input_premio")
-            pct_comissao = st.number_input("Percentual de Comissão (%) *", min_value=0.0, max_value=100.0, step=0.5, format="%.2f", key="input_pct")
-            comissao_calculada = round(premio_liquido * (pct_comissao / 100.0), 2)
+            st.number_input("Prêmio Líquido (R$) *", min_value=0.0, step=100.0, format="%.2f", key="input_premio")
+            st.number_input("Percentual de Comissão (%) *", min_value=0.0, max_value=100.0, step=0.5, format="%.2f", key="input_pct")
+            comissao_calculada = round(st.session_state.input_premio * (st.session_state.input_pct / 100.0), 2)
             st.markdown(f"Comissão calculada automaticamente: **{format_brl(comissao_calculada)}**")
 
-        if st.button("✅ Adicionar à Carteira", type="primary"):
-            if not nome_cliente.strip() or not seguradora.strip() or not corretor.strip():
-                st.error("Preencha os campos obrigatórios: Nome do Cliente, Seguradora e Corretor Responsável.")
-            else:
-                novo_registro = pd.DataFrame([{
-                    "Nome do Cliente": nome_cliente.strip(),
-                    "Data de Emissão": pd.to_datetime(data_emissao),
-                    "Início de Vigência": pd.to_datetime(inicio_vigencia),
-                    "Fim de Vigência": pd.to_datetime(fim_vigencia),
-                    "Seguradora": seguradora.strip(),
-                    "Corretor Responsável": corretor.strip(),
-                    "Prêmio Líquido": float(premio_liquido),
-                    "Percentual de Comissão (%)": float(pct_comissao),
-                    "Valor da Comissão a Receber": float(comissao_calculada)
-                }])
-                st.session_state.carteira_df = pd.concat(
-                    [st.session_state.carteira_df, novo_registro],
-                    ignore_index=True
-                )
-                # Limpa os campos após adicionar
-                st.session_state.input_cliente = ""
-                st.session_state.input_seguradora = ""
-                st.session_state.input_corretor = ""
-                st.session_state.input_premio = 0.0
-                st.session_state.input_pct = 0.0
-                st.session_state.input_inicio_vig = date.today()
-                st.session_state.input_fim_vig = somar_um_ano(date.today())
-
-                st.success(f"Apólice de **{nome_cliente}** adicionada com sucesso!")
-                st.rerun()
+        st.button("✅ Adicionar à Carteira", type="primary", on_click=adicionar_apolice_callback)
 
     st.markdown("---")
 
