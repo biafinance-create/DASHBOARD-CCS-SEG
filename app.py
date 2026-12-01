@@ -45,6 +45,23 @@ def format_brl(valor: float) -> str:
         return "R$ 0,00"
     return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
+def somar_um_ano(data_base: date) -> date:
+    """Soma exatamente 1 ano à data informada, tratando 29 de fevereiro."""
+    try:
+        return data_base.replace(year=data_base.year + 1)
+    except ValueError:
+        return data_base.replace(year=data_base.year + 1, day=28)
+
+def atualizar_fim_vigencia():
+    """Callback disparado sempre que o Início de Vigência é alterado."""
+    st.session_state.input_fim_vig = somar_um_ano(st.session_state.input_inicio_vig)
+
+# Inicialização dos campos do formulário no session_state
+if "input_inicio_vig" not in st.session_state:
+    st.session_state.input_inicio_vig = date.today()
+if "input_fim_vig" not in st.session_state:
+    st.session_state.input_fim_vig = somar_um_ano(st.session_state.input_inicio_vig)
+
 def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df.copy()
@@ -114,28 +131,34 @@ aba_dashboard, aba_cadastro = st.tabs([
 with aba_cadastro:
     st.subheader("Cadastrar Nova Apólice")
 
-    with st.form("form_nova_apolice", clear_on_submit=True):
+    with st.container(border=True):
         c1, c2, c3 = st.columns(3)
         with c1:
-            nome_cliente = st.text_input("Nome do Cliente *", placeholder="Ex: Empresa ABC Ltda")
-            seguradora = st.text_input("Seguradora *", placeholder="Ex: Porto Seguro")
-            corretor = st.text_input("Corretor Responsável *", placeholder="Ex: Beatriz")
+            nome_cliente = st.text_input("Nome do Cliente *", placeholder="Ex: Empresa ABC Ltda", key="input_cliente")
+            seguradora = st.text_input("Seguradora *", placeholder="Ex: Porto Seguro", key="input_seguradora")
+            corretor = st.text_input("Corretor Responsável *", placeholder="Ex: Beatriz", key="input_corretor")
 
         with c2:
-            data_emissao = st.date_input("Data de Emissão *", value=date.today(), format="DD/MM/YYYY")
-            inicio_vigencia = st.date_input("Início de Vigência *", value=date.today(), format="DD/MM/YYYY")
-            fim_vigencia_padrao = inicio_vigencia.replace(year=inicio_vigencia.year + 1)
-            fim_vigencia = st.date_input("Fim de Vigência *", value=fim_vigencia_padrao, format="DD/MM/YYYY")
+            data_emissao = st.date_input("Data de Emissão *", value=date.today(), format="DD/MM/YYYY", key="input_emissao")
+            inicio_vigencia = st.date_input(
+                "Início de Vigência *",
+                format="DD/MM/YYYY",
+                key="input_inicio_vig",
+                on_change=atualizar_fim_vigencia
+            )
+            fim_vigencia = st.date_input(
+                "Fim de Vigência * (automático +1 ano, editável)",
+                format="DD/MM/YYYY",
+                key="input_fim_vig"
+            )
 
         with c3:
-            premio_liquido = st.number_input("Prêmio Líquido (R$) *", min_value=0.0, step=100.0, format="%.2f")
-            pct_comissao = st.number_input("Percentual de Comissão (%) *", min_value=0.0, max_value=100.0, step=0.5, format="%.2f")
+            premio_liquido = st.number_input("Prêmio Líquido (R$) *", min_value=0.0, step=100.0, format="%.2f", key="input_premio")
+            pct_comissao = st.number_input("Percentual de Comissão (%) *", min_value=0.0, max_value=100.0, step=0.5, format="%.2f", key="input_pct")
             comissao_calculada = round(premio_liquido * (pct_comissao / 100.0), 2)
-            st.caption(f"Comissão calculada automaticamente: **{format_brl(comissao_calculada)}**")
+            st.markdown(f"Comissão calculada automaticamente: **{format_brl(comissao_calculada)}**")
 
-        submitted = st.form_submit_button("✅ Adicionar à Carteira", type="primary")
-
-        if submitted:
+        if st.button("✅ Adicionar à Carteira", type="primary"):
             if not nome_cliente.strip() or not seguradora.strip() or not corretor.strip():
                 st.error("Preencha os campos obrigatórios: Nome do Cliente, Seguradora e Corretor Responsável.")
             else:
@@ -154,6 +177,15 @@ with aba_cadastro:
                     [st.session_state.carteira_df, novo_registro],
                     ignore_index=True
                 )
+                # Limpa os campos após adicionar
+                st.session_state.input_cliente = ""
+                st.session_state.input_seguradora = ""
+                st.session_state.input_corretor = ""
+                st.session_state.input_premio = 0.0
+                st.session_state.input_pct = 0.0
+                st.session_state.input_inicio_vig = date.today()
+                st.session_state.input_fim_vig = somar_um_ano(date.today())
+
                 st.success(f"Apólice de **{nome_cliente}** adicionada com sucesso!")
                 st.rerun()
 
@@ -175,7 +207,6 @@ with aba_cadastro:
                     else:
                         df_imp = pd.read_excel(arquivo_upload)
 
-                    # Garante apenas as colunas padrão
                     for col in COLUNAS_PADRAO:
                         if col not in df_imp.columns:
                             df_imp[col] = None
@@ -262,7 +293,6 @@ with aba_dashboard:
     else:
         df = processar_dados(st.session_state.carteira_df)
 
-        # Filtros na Barra Lateral
         st.sidebar.header("🔍 Filtros do Dashboard")
 
         anos_disponiveis = sorted(df["Ano_Vigencia"].dropna().unique().astype(int), reverse=True)
@@ -315,7 +345,6 @@ with aba_dashboard:
 
         st.caption(f"Organização mensal por **Início de Vigência** | Comparativo **{ano_atual_sel} vs. {ano_anterior_sel}**")
 
-        # KPIs
         premio_atual = df_ano_atual["Prêmio Líquido"].sum()
         premio_ant = df_ano_anterior["Prêmio Líquido"].sum()
         delta_premio = ((premio_atual - premio_ant) / premio_ant * 100) if premio_ant > 0 else 0.0
@@ -367,7 +396,6 @@ with aba_dashboard:
 
         st.markdown("---")
 
-        # Alertas de 10 dias
         st.subheader("🔔 Alertas de Renovação — Vencimento nos Próximos 10 Dias")
 
         if alertas_10_dias.empty:
@@ -388,7 +416,6 @@ with aba_dashboard:
 
         st.markdown("---")
 
-        # Comparativo Mês a Mês
         st.subheader(f"📈 Comparativo de Crescimento Mês a Mês ({ano_anterior_sel} vs. {ano_atual_sel})")
 
         metrica_grafico = st.radio(
@@ -466,7 +493,6 @@ with aba_dashboard:
 
         st.markdown("---")
 
-        # Performance por Corretor e Seguradora
         st.subheader(f"🏢 Distribuição da Carteira ({ano_atual_sel})")
 
         col_c1, col_c2 = st.columns(2)
@@ -506,7 +532,6 @@ with aba_dashboard:
 
         st.markdown("---")
 
-        # Base Detalhada de Clientes
         st.subheader(f"🗂️ Base Detalhada de Clientes ({ano_atual_sel})")
 
         busca_cliente = st.text_input("🔎 Buscar cliente pelo nome:", placeholder="Digite o nome do segurado...")
