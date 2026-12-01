@@ -13,7 +13,7 @@ import hashlib
 # CONFIGURAÇÃO DA PÁGINA
 # ==========================================
 st.set_page_config(
-    page_title="Gestão de Carteira | CCS",
+    page_title="Analítico CCS Seg",
     page_icon="🛡️",
     layout="wide",
     initial_sidebar_state="expanded"
@@ -482,7 +482,7 @@ def exportar_excel(df_export: pd.DataFrame) -> bytes:
 # ==========================================
 # NAVEGAÇÃO POR ABAS
 # ==========================================
-st.title("🛡️ Gestão de Carteira & Renovações")
+st.title("🛡️ BEM VINDO AO ANALÍTICO CCS SEG")
 
 if not st.secrets.get("GITHUB_TOKEN", None):
     st.warning("⚠️ **Aviso de Armazenamento:** Configure o `GITHUB_TOKEN` nos *Secrets* do Streamlit Cloud para que seus dados fiquem salvos permanentemente ao recarregar a página.")
@@ -881,7 +881,6 @@ with aba_mes_emissao:
     if df_agenda_ap.empty:
         st.info("📭 Nenhuma apólice cadastrada ainda. Cadastre na aba **➕ Lançar / Gerenciar Dados**.")
     else:
-        # Mantém apenas a apólice / renovação mais recente de cada segurado
         df_agenda_ap["Data de Emissão"] = pd.to_datetime(df_agenda_ap["Data de Emissão"], errors="coerce")
         df_agenda_ap["Início de Vigência"] = pd.to_datetime(df_agenda_ap["Início de Vigência"], errors="coerce")
         df_agenda_ap["Fim de Vigência"] = pd.to_datetime(df_agenda_ap["Fim de Vigência"], errors="coerce")
