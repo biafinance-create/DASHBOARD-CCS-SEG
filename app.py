@@ -653,42 +653,25 @@ with aba_dashboard:
 
         st.markdown("---")
 
+        # ==========================================
+        # DISTRIBUIÇÃO DA CARTEIRA (APENAS SEGURADORA)
+        # ==========================================
         st.subheader(f"🏢 Distribuição da Carteira ({ano_atual_sel})")
 
-        col_c1, col_c2 = st.columns(2)
-
-        with col_c1:
-            if not df_ano_atual.empty:
-                df_corretor = df_ano_atual.groupby("Corretor Responsável", as_index=False).agg({
-                    "Prêmio Líquido": "sum",
-                    "Valor da Comissão a Receber": "sum"
-                }).sort_values("Valor da Comissão a Receber", ascending=True)
-
-                fig_corr = px.bar(
-                    df_corretor,
-                    x="Valor da Comissão a Receber",
-                    y="Corretor Responsável",
-                    orientation="h",
-                    title="Comissão a Receber por Corretor",
-                    text_auto=".2s",
-                    color_discrete_sequence=["#1e3a8a"]
-                )
-                fig_corr.update_layout(height=360, margin=dict(l=20, r=20, t=50, b=20))
-                st.plotly_chart(fig_corr, use_container_width=True)
-
-        with col_c2:
-            if not df_ano_atual.empty:
-                df_seg = df_ano_atual.groupby("Seguradora", as_index=False)["Prêmio Líquido"].sum()
-                fig_seg = px.pie(
-                    df_seg,
-                    names="Seguradora",
-                    values="Prêmio Líquido",
-                    title="Participação de Prêmio Líquido por Seguradora",
-                    hole=0.45,
-                    color_discrete_sequence=px.colors.qualitative.Safe
-                )
-                fig_seg.update_layout(height=360, margin=dict(l=20, r=20, t=50, b=20))
-                st.plotly_chart(fig_seg, use_container_width=True)
+        if not df_ano_atual.empty:
+            df_seg = df_ano_atual.groupby("Seguradora", as_index=False)["Prêmio Líquido"].sum()
+            fig_seg = px.pie(
+                df_seg,
+                names="Seguradora",
+                values="Prêmio Líquido",
+                title="Participação de Prêmio Líquido por Seguradora",
+                hole=0.45,
+                color_discrete_sequence=px.colors.qualitative.Safe
+            )
+            fig_seg.update_layout(height=400, margin=dict(l=20, r=20, t=50, b=20))
+            st.plotly_chart(fig_seg, use_container_width=True)
+        else:
+            st.info("Sem dados de produção para exibir a participação por seguradora nos filtros selecionados.")
 
         st.markdown("---")
 
