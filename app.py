@@ -1045,26 +1045,6 @@ with aba_dashboard:
             (df_filtrado_geral["Status_Renovacao"].isin(status_sel))
         ]
 
-        df_ano_anterior = (
-            df_filtrado_geral[df_filtrado_geral["Ano_Prod_Int"] == ano_anterior_sel]
-            if ano_anterior_sel is not None else pd.DataFrame(columns=df.columns)
-        )
-
-        if ano_anterior_sel is not None:
-            st.caption(f"Organização mensal pelas datas lançadas na produção | Comparativo **{ano_atual_sel} vs. {ano_anterior_sel}**")
-        else:
-            st.caption(f"Organização mensal pelas datas lançadas na produção | Ano **{ano_atual_sel}**")
-
-        premio_atual = df_ano_atual["Prêmio Líquido"].sum()
-        premio_ant = df_ano_anterior["Prêmio Líquido"].sum() if ano_anterior_sel is not None else 0.0
-        delta_premio = ((premio_atual - premio_ant) / premio_ant * 100) if premio_ant > 0 else 0.0
-
-        comissao_atual = df_ano_atual["Valor da Comissão a Receber"].sum()
-        comissao_ant = df_ano_anterior["Valor da Comissão a Receber"].sum() if ano_anterior_sel is not None else 0.0
-        delta_comissao = ((comissao_atual - comissao_ant) / comissao_ant * 100) if comissao_ant > 0 else 0.0
-
-        comissao_media_pct = (comissao_atual / premio_atual * 100) if premio_atual > 0 else 0.0
-
         alertas_10_dias = df[
             (df["Tipo de Documento"] == "Apólice") &
             (~df["Ja_Renovada"]) &
@@ -1075,40 +1055,8 @@ with aba_dashboard:
             (df["Corretor Responsável"].isin(corretores_sel))
         ]
 
-        col1, col2, col3, col4 = st.columns(4)
-
-        with col1:
-            st.metric(
-                label=f"Prêmio Líquido ({ano_atual_sel})",
-                value=format_brl(premio_atual),
-                delta=f"{delta_premio:+.1f}% vs {ano_anterior_sel}" if (ano_anterior_sel and premio_ant > 0) else "Base atual"
-            )
-
-        with col2:
-            st.metric(
-                label=f"Comissão a Receber ({ano_atual_sel})",
-                value=format_brl(comissao_atual),
-                delta=f"{delta_comissao:+.1f}% vs {ano_anterior_sel}" if (ano_anterior_sel and comissao_ant > 0) else "Base atual"
-            )
-
-        with col3:
-            st.metric(
-                label="Comissão Média / Registros",
-                value=f"{comissao_media_pct:.2f}%",
-                delta=f"{len(df_ano_atual)} lançamentos na produção",
-                delta_color="off"
-            )
-
-        with col4:
-            st.metric(
-                label="🚨 Alertas de Renovação (≤ 10 dias)",
-                value=f"{len(alertas_10_dias)} apólices",
-                delta=format_brl(alertas_10_dias["Prêmio Líquido"].sum()) + " em risco",
-                delta_color="inverse"
-            )
-
         # ==========================================
-        # SELETOR DE MÊS E ANO (BASEADO NOS DADOS CADASTRADOS) NA ABA DASHBOARD
+        # CONSULTA POR MÊS E ANO (BASEADO NOS DADOS CADASTRADOS)
         # ==========================================
         with st.container(border=True):
             st.markdown("#### 🗓️ Consulta por Mês e Ano (Dados Cadastrados)")
