@@ -282,7 +282,7 @@ def registrar_renovacao_callback():
     idx_sel = st.session_state.get("ren_idx_carregado", None)
     df_base = padronizar_colunas_df(st.session_state.carteira_df)
     if idx_sel is None or idx_sel not in df_base.index:
-        st.session_state.msg_erro_renovacao = "Pesquise e selecione um segurado válido para renovar."
+        st.session_state.msg_erro_renovacao = "Pesquise e selecione um segurado e apólice válidos para renovar."
         st.session_state.msg_sucesso_renovacao = ""
         return
 
@@ -834,13 +834,6 @@ with aba_renovacoes:
     if df_base_ren.empty:
         st.info("📭 Nenhuma apólice cadastrada na carteira ainda. Cadastre primeiro na aba **➕ Lançar / Gerenciar Dados**.")
     else:
-        df_base_ren["_dt_ord"] = pd.to_datetime(df_base_ren["Fim de Vigência"], errors="coerce")
-        df_ultimos = (
-            df_base_ren.sort_values("_dt_ord", ascending=False)
-            .drop_duplicates(subset=["Nome do Cliente"], keep="first")
-            .sort_values("Nome do Cliente")
-        )
-
         busca_ren_nome = st.text_input(
             "🔎 Buscar segurado pelo nome:",
             placeholder="Digite o nome ou parte do nome do segurado...",
@@ -851,28 +844,52 @@ with aba_renovacoes:
             st.session_state.ren_idx_carregado = None
             st.info("Digite o nome do segurado acima para carregar a apólice base e registrar a renovação.")
         else:
-            df_ultimos_filtrados = df_ultimos[
-                df_ultimos["Nome do Cliente"].str.contains(busca_ren_nome.strip(), case=False, na=False)
-            ]
-            indices_mais_recentes = df_ultimos_filtrados.index.tolist()
+            df_correspondentes = df_base_ren[
+                df_base_ren["Nome do Cliente"].str.contains(busca_ren_nome.strip(), case=False, na=False)
+            ].copy()
 
-            if not indices_mais_recentes:
+            if df_correspondentes.empty:
                 st.session_state.ren_idx_carregado = None
                 st.warning(f"Nenhum segurado encontrado com o termo **'{busca_ren_nome}'**.")
             else:
-                if len(indices_mais_recentes) == 1:
-                    idx_selecionado = indices_mais_recentes[0]
+                clientes_encontrados = sorted(
+                    df_correspondentes["Nome do Cliente"].dropna().unique(),
+                    key=normalizar_texto_ordenacao
+                )
+
+                if len(clientes_encontrados) == 1:
+                    cliente_escolhido_ren = clientes_encontrados[0]
                 else:
-                    def formatar_correspondencia(idx):
+                    cliente_escolhido_ren = st.radio(
+                        "Foram encontrados mais de um segurado. Escolha o cliente:",
+                        options=clientes_encontrados,
+                        key="ren_cliente_escolhido_radio"
+                    )
+
+                df_apolices_cliente = df_correspondentes[
+                    df_correspondentes["Nome do Cliente"] == cliente_escolhido_ren
+                ].sort_values(["Fim de Vigência", "Início de Vigência", "Data de Emissão"], ascending=[False, False, False])
+
+                indices_apolices_cliente = df_apolices_cliente.index.tolist()
+
+                if len(indices_apolices_cliente) == 1:
+                    idx_selecionado = indices_apolices_cliente[0]
+                else:
+                    def formatar_apolice_cliente(idx):
                         r = df_base_ren.loc[idx]
-                        fim_str = pd.to_datetime(r["Fim de Vigência"]).strftime("%d/%m/%Y") if pd.notna(r["Fim de Vigência"]) else "S/D"
-                        return f"{r['Nome do Cliente']} — {r['Seguradora']} (Vence: {fim_str})"
+                        ini_str = pd.to_datetime(r["Início de Vigência"]).strftime("%d/%m/%Y") if pd.notna(r["Início de Vigência"]) else "-"
+                        fim_str = pd.to_datetime(r["Fim de Vigência"]).strftime("%d/%m/%Y") if pd.notna(r["Fim de Vigência"]) else "-"
+                        st_acao = str(r.get("Status_Acao_Renovacao", "Pendente"))
+                        return (
+                            f"{r['Seguradora']}  |  Vigência: {ini_str} a {fim_str}  |  "
+                            f"Prêmio: {format_brl(float(r['Prêmio Líquido']))}  |  Status: {st_acao}"
+                        )
 
                     idx_selecionado = st.radio(
-                        "Foram encontrados mais de um segurado. Escolha qual deseja renovar:",
-                        options=indices_mais_recentes,
-                        format_func=formatar_correspondencia,
-                        key="ren_apolice_radio"
+                        f"O segurado **{cliente_escolhido_ren}** possui {len(indices_apolices_cliente)} apólices. Escolha qual apólice deseja renovar:",
+                        options=indices_apolices_cliente,
+                        format_func=formatar_apolice_cliente,
+                        key=f"ren_apolice_cliente_radio_{gerar_chave_cliente(cliente_escolhido_ren)}"
                     )
 
                 if idx_selecionado is not None and st.session_state.ren_idx_carregado != idx_selecionado:
