@@ -12,9 +12,15 @@ import hashlib
 # ==========================================
 # CONFIGURAÇÃO DA PÁGINA
 # ==========================================
+LOGO_PATH = None
+for nome_logo in ["logo.png", "logo.jpeg", "logo.jpg"]:
+    if os.path.exists(nome_logo):
+        LOGO_PATH = nome_logo
+        break
+
 st.set_page_config(
     page_title="Analítico CCS Seg",
-    page_icon="🛡️",
+    page_icon=LOGO_PATH if LOGO_PATH else "🛡️",
     layout="wide",
     initial_sidebar_state="expanded"
 )
@@ -480,9 +486,19 @@ def exportar_excel(df_export: pd.DataFrame) -> bytes:
     return output.getvalue()
 
 # ==========================================
-# NAVEGAÇÃO POR ABAS
+# CABEÇALHO & NAVEGAÇÃO POR ABAS
 # ==========================================
-st.title("🛡️ BEM VINDO AO ANALÍTICO CCS SEG")
+if LOGO_PATH:
+    col_logo, col_titulo = st.columns([1, 9], vertical_alignment="center")
+    with col_logo:
+        st.image(LOGO_PATH, width=95)
+    with col_titulo:
+        st.markdown(
+            "<h1 style='margin: 0; padding: 0;'>BEM VINDO AO ANALÍTICO CCS SEG</h1>",
+            unsafe_allow_html=True
+        )
+else:
+    st.title("BEM VINDO AO ANALÍTICO CCS SEG")
 
 if not st.secrets.get("GITHUB_TOKEN", None):
     st.warning("⚠️ **Aviso de Armazenamento:** Configure o `GITHUB_TOKEN` nos *Secrets* do Streamlit Cloud para que seus dados fiquem salvos permanentemente ao recarregar a página.")
