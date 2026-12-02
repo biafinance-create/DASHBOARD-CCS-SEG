@@ -151,12 +151,14 @@ def format_brl(valor: float) -> str:
 def gerar_chave_cliente(nome: str) -> str:
     return hashlib.md5(nome.encode("utf-8")).hexdigest()[:10]
 
+def normalizar_texto_ordenacao(texto: str) -> str:
+    return unicodedata.normalize("NFKD", str(texto).strip()).encode("ASCII", "ignore").decode("ASCII").upper()
+
 def obter_letra_inicial(nome: str) -> str:
-    s = str(nome).strip()
+    s = normalizar_texto_ordenacao(nome)
     if not s:
         return "#"
-    sem_acento = unicodedata.normalize("NFKD", s).encode("ASCII", "ignore").decode("ASCII")
-    ch = sem_acento[0].upper()
+    ch = s[0]
     return ch if "A" <= ch <= "Z" else "#"
 
 def somar_um_ano(data_base: date) -> date:
@@ -715,7 +717,7 @@ with aba_cadastro:
 
         todos_clientes_base = sorted(
             df_atual_base["Nome do Cliente"].dropna().unique(),
-            key=lambda n: unicodedata.normalize("NFKD", str(n)).encode("ASCII", "ignore").decode("ASCII").upper()
+            key=normalizar_texto_ordenacao
         )
         letras_presentes = sorted({obter_letra_inicial(c) for c in todos_clientes_base if obter_letra_inicial(c) != "#"})
         opcoes_letras = ["Todas"] + letras_presentes + (["#"] if any(obter_letra_inicial(c) == "#" for c in todos_clientes_base) else [])
@@ -1440,48 +1442,88 @@ with aba_dashboard:
         # ==========================================
         st.subheader("🗂️ Base Detalhada de Clientes (Agrupada por Segurado)")
 
-        busca_cliente = st.text_input("🔎 Buscar cliente pelo nome:", placeholder="Digite o nome do segurado...")
-
         df_tabela = df_filtrado_geral[df_filtrado_geral["Status_Renovacao"].isin(status_sel)].copy()
-        if busca_cliente:
-            df_tabela = df_tabela[df_tabela["Nome do Cliente"].str.contains(busca_cliente, case=False, na=False)]
 
         if df_tabela.empty:
             st.info("Nenhum registro encontrado para os filtros selecionados.")
         else:
-            clientes_dash_ord = sorted(df_tabela["Nome do Cliente"].dropna().unique())
-            st.caption(f"Exibindo **{len(clientes_dash_ord)}** segurado(s) único(s) ({len(df_tabela)} registro(s) no total). Clique no nome para ver todos os documentos.")
+            todos_clientes_dash = sorted(
+                df_tabela["Nome do Cliente"].dropna().unique(),
+                key=normalizar_texto_ordenacao
+            )
+            letras_dash = sorted({obter_letra_inicial(c) for c in todos_clientes_dash if obter_letra_inicial(c) != "#"})
+            opcoes_letras_dash = ["Todas"] + letras_dash + (["#"] if any(obter_letra_inicial(c) == "#" for c in todos_clientes_dash) else [])
 
-            colunas_exibicao_cli = [
-                "Status_Renovacao", "Tipo de Documento", "Tipo de Negócio", "Data de Emissão",
-                "Mês de Produção", "Ano de Produção", "Início de Vigência", "Fim de Vigência",
-                "Seguradora", "Corretor Responsável", "Prêmio Líquido",
-                "Percentual de Comissão (%)", "Valor da Comissão a Receber"
-            ]
-
-            for cli_nome in clientes_dash_ord:
-                df_sub = df_tabela[df_tabela["Nome do Cliente"] == cli_nome].sort_values(
-                    ["Início de Vigência", "Data de Emissão"], ascending=[True, True]
+            col_db_busca, col_db_letra = st.columns([3, 2])
+            with col_db_busca:
+                busca_cliente = st.text_input(
+                    "🔎 Buscar cliente pelo nome:",
+                    placeholder="Digite o nome do segurado...",
+                    key="busca_cliente_dash"
                 )
-                ult = df_sub.iloc[-1]
-                fim_str = ult["Fim de Vigência"].strftime("%d/%m/%Y") if pd.notna(ult["Fim de Vigência"]) else "-"
-                premio_cli = df_sub["Prêmio Líquido"].sum()
-                comissao_cli = df_sub["Valor da Comissão a Receber"].sum()
-
-                header_cli = (
-                    f"👤 {cli_nome}   |   {ult['Status_Renovacao']}   |   "
-                    f"{len(df_sub)} registro(s)   |   Vencimento atual: {fim_str}   |   "
-                    f"Prêmio total: {format_brl(premio_cli)}   |   Comissão total: {format_brl(comissao_cli)}"
+            with col_db_letra:
+                letra_dash = st.selectbox(
+                    "🔤 Ordem alfabética (Letra inicial):",
+                    options=opcoes_letras_dash,
+                    format_func=lambda l: "Todas as letras (A–Z)" if l == "Todas" else ("Números / Outros (#)" if l == "#" else f"Letra {l}"),
+                    key="filtro_letra_dash"
                 )
 
-                with st.expander(header_cli, expanded=False):
-                    df_disp_cli = df_sub[colunas_exibicao_cli].copy()
-                    df_disp_cli["Data de Emissão"] = df_disp_cli["Data de Emissão"].dt.strftime("%d/%m/%Y")
-                    df_disp_cli["Início de Vigência"] = df_disp_cli["Início de Vigência"].dt.strftime("%d/%m/%Y")
-                    df_disp_cli["Fim de Vigência"] = df_disp_cli["Fim de Vigência"].dt.strftime("%d/%m/%Y")
-                    df_disp_cli["Prêmio Líquido"] = df_disp_cli["Prêmio Líquido"].apply(format_brl)
-                    df_disp_cli["Percentual de Comissão (%)"] = df_disp_cli["Percentual de Comissão (%)"].apply(lambda x: f"{x:.2f}%")
-                    df_disp_cli["Valor da Comissão a Receber"] = df_disp_cli["Valor da Comissão a Receber"].apply(format_brl)
-                    df_disp_cli.rename(columns={"Status_Renovacao": "Status"}, inplace=True)
+            filtro_dash_ativo = bool(busca_cliente.strip()) or (letra_dash != "Todas")
 
-                    st.dataframe(df_disp_cli, use_container_width=True, hide_index=True)
+            if not filtro_dash_ativo:
+                st.info(
+                    f"🔒 **{len(todos_clientes_dash)}** segurado(s) único(s) ({len(df_tabela)} registro(s) no total). "
+                    "Digite o nome do segurado ou selecione uma letra inicial para exibir os detalhes."
+                )
+            else:
+                clientes_dash_ord = todos_clientes_dash
+                if letra_dash != "Todas":
+                    clientes_dash_ord = [c for c in clientes_dash_ord if obter_letra_inicial(c) == letra_dash]
+                if busca_cliente.strip():
+                    clientes_dash_ord = [
+                        c for c in clientes_dash_ord if busca_cliente.strip().lower() in c.lower()
+                    ]
+
+                if not clientes_dash_ord:
+                    st.warning("Nenhum segurado encontrado para os filtros selecionados.")
+                else:
+                    qtd_regs_exibidos = len(df_tabela[df_tabela["Nome do Cliente"].isin(clientes_dash_ord)])
+                    st.caption(
+                        f"Exibindo **{len(clientes_dash_ord)}** segurado(s) único(s) ({qtd_regs_exibidos} registro(s)). "
+                        "Clique no nome para ver todos os documentos."
+                    )
+
+                    colunas_exibicao_cli = [
+                        "Status_Renovacao", "Tipo de Documento", "Tipo de Negócio", "Data de Emissão",
+                        "Mês de Produção", "Ano de Produção", "Início de Vigência", "Fim de Vigência",
+                        "Seguradora", "Corretor Responsável", "Prêmio Líquido",
+                        "Percentual de Comissão (%)", "Valor da Comissão a Receber"
+                    ]
+
+                    for cli_nome in clientes_dash_ord:
+                        df_sub = df_tabela[df_tabela["Nome do Cliente"] == cli_nome].sort_values(
+                            ["Início de Vigência", "Data de Emissão"], ascending=[True, True]
+                        )
+                        ult = df_sub.iloc[-1]
+                        fim_str = ult["Fim de Vigência"].strftime("%d/%m/%Y") if pd.notna(ult["Fim de Vigência"]) else "-"
+                        premio_cli = df_sub["Prêmio Líquido"].sum()
+                        comissao_cli = df_sub["Valor da Comissão a Receber"].sum()
+
+                        header_cli = (
+                            f"👤 {cli_nome}   |   {ult['Status_Renovacao']}   |   "
+                            f"{len(df_sub)} registro(s)   |   Vencimento atual: {fim_str}   |   "
+                            f"Prêmio total: {format_brl(premio_cli)}   |   Comissão total: {format_brl(comissao_cli)}"
+                        )
+
+                        with st.expander(header_cli, expanded=False):
+                            df_disp_cli = df_sub[colunas_exibicao_cli].copy()
+                            df_disp_cli["Data de Emissão"] = df_disp_cli["Data de Emissão"].dt.strftime("%d/%m/%Y")
+                            df_disp_cli["Início de Vigência"] = df_disp_cli["Início de Vigência"].dt.strftime("%d/%m/%Y")
+                            df_disp_cli["Fim de Vigência"] = df_disp_cli["Fim de Vigência"].dt.strftime("%d/%m/%Y")
+                            df_disp_cli["Prêmio Líquido"] = df_disp_cli["Prêmio Líquido"].apply(format_brl)
+                            df_disp_cli["Percentual de Comissão (%)"] = df_disp_cli["Percentual de Comissão (%)"].apply(lambda x: f"{x:.2f}%")
+                            df_disp_cli["Valor da Comissão a Receber"] = df_disp_cli["Valor da Comissão a Receber"].apply(format_brl)
+                            df_disp_cli.rename(columns={"Status_Renovacao": "Status"}, inplace=True)
+
+                            st.dataframe(df_disp_cli, use_container_width=True, hide_index=True)
