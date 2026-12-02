@@ -172,8 +172,12 @@ def atualizar_producao_por_emissao():
     st.session_state.input_mes_prod = MESES_PT[dt_em.month]
     st.session_state.input_ano_prod = int(dt_em.year)
 
-def atualizar_fim_vigencia():
-    st.session_state.input_fim_vig = somar_um_ano(st.session_state.input_inicio_vig)
+def atualizar_por_inicio_vigencia():
+    dt_ini = st.session_state.input_inicio_vig
+    st.session_state.input_emissao = dt_ini
+    st.session_state.input_fim_vig = somar_um_ano(dt_ini)
+    st.session_state.input_mes_prod = MESES_PT[dt_ini.month]
+    st.session_state.input_ano_prod = int(dt_ini.year)
 
 def preencher_endosso_cliente_existente():
     cliente_sel = st.session_state.get("input_cliente_endosso_sel", "-- Digitar manualmente --")
@@ -195,19 +199,22 @@ def atualizar_ren_producao_por_emissao():
     st.session_state.ren_mes_prod = MESES_PT[dt_em.month]
     st.session_state.ren_ano_prod = int(dt_em.year)
 
-def atualizar_ren_fim_vigencia():
-    st.session_state.ren_fim_vig = somar_um_ano(st.session_state.ren_inicio_vig)
+def atualizar_ren_por_inicio_vigencia():
+    dt_ini = st.session_state.ren_inicio_vig
+    st.session_state.ren_emissao = dt_ini
+    st.session_state.ren_fim_vig = somar_um_ano(dt_ini)
+    st.session_state.ren_mes_prod = MESES_PT[dt_ini.month]
+    st.session_state.ren_ano_prod = int(dt_ini.year)
 
 def preencher_campos_renovacao_por_idx(idx_sel):
     df_base = st.session_state.carteira_df
     if idx_sel is not None and idx_sel in df_base.index:
         reg = df_base.loc[idx_sel]
         fim_anterior = pd.to_datetime(reg["Fim de Vigência"]).date() if pd.notna(reg["Fim de Vigência"]) else date.today()
-        hoje = date.today()
         st.session_state.ren_idx_carregado = idx_sel
         st.session_state.ren_seguradora = str(reg["Seguradora"])
         st.session_state.ren_corretor = str(reg["Corretor Responsável"])
-        st.session_state.ren_emissao = hoje
+        st.session_state.ren_emissao = fim_anterior
         st.session_state.ren_mes_prod = MESES_PT[fim_anterior.month]
         st.session_state.ren_ano_prod = int(fim_anterior.year)
         st.session_state.ren_inicio_vig = fim_anterior
@@ -613,7 +620,7 @@ with aba_cadastro:
                 "Início de Vigência *",
                 format="DD/MM/YYYY",
                 key="input_inicio_vig",
-                on_change=atualizar_fim_vigencia
+                on_change=atualizar_por_inicio_vigencia
             )
 
         with c3:
@@ -912,7 +919,7 @@ with aba_renovacoes:
                         "Início da Nova Vigência *",
                         format="DD/MM/YYYY",
                         key="ren_inicio_vig",
-                        on_change=atualizar_ren_fim_vigencia
+                        on_change=atualizar_ren_por_inicio_vigencia
                     )
 
                 with rc3:
