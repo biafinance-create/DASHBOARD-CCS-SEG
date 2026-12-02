@@ -87,7 +87,9 @@ def padronizar_colunas_df(df: pd.DataFrame) -> pd.DataFrame:
     df["Ano de Produção"] = pd.to_numeric(df["Ano de Produção"], errors="coerce").fillna(datetime.now().year).astype(int)
     df["Prêmio Líquido"] = pd.to_numeric(df["Prêmio Líquido"], errors="coerce").fillna(0.0)
     df["Percentual de Comissão (%)"] = pd.to_numeric(df["Percentual de Comissão (%)"], errors="coerce").fillna(0.0)
-    df["Valor da Comissão a Receber"] = pd.to_numeric(df["Valor da Comissão a Receber"], errors="coerce").fillna(0.0)
+    com_calc = (df["Prêmio Líquido"] * (df["Percentual de Comissão (%)"] / 100.0)).round(2)
+    com_existente = pd.to_numeric(df["Valor da Comissão a Receber"], errors="coerce")
+    df["Valor da Comissão a Receber"] = com_existente.fillna(com_calc)
     return df
 
 def carregar_dados_persistentes() -> pd.DataFrame:
@@ -433,9 +435,9 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
 
     df["Prêmio Líquido"] = pd.to_numeric(df["Prêmio Líquido"], errors="coerce").fillna(0.0)
     df["Percentual de Comissão (%)"] = pd.to_numeric(df["Percentual de Comissão (%)"], errors="coerce").fillna(0.0)
-    df["Valor da Comissão a Receber"] = pd.to_numeric(df["Valor da Comissão a Receber"], errors="coerce").fillna(
-        df["Prêmio Líquido"] * (df["Percentual de Comissão (%)"] / 100.0)
-    )
+    com_calc = (df["Prêmio Líquido"] * (df["Percentual de Comissão (%)"] / 100.0)).round(2)
+    com_existente = pd.to_numeric(df["Valor da Comissão a Receber"], errors="coerce")
+    df["Valor da Comissão a Receber"] = com_existente.fillna(com_calc)
 
     df["Dias_Para_Vencer"] = (df["Fim de Vigência"] - hoje).dt.days
 
@@ -680,9 +682,8 @@ with aba_cadastro:
 
                     df_imp["Prêmio Líquido"] = pd.to_numeric(df_imp["Prêmio Líquido"], errors="coerce").fillna(0.0)
                     df_imp["Percentual de Comissão (%)"] = pd.to_numeric(df_imp["Percentual de Comissão (%)"], errors="coerce").fillna(0.0)
-                    df_imp["Valor da Comissão a Receber"] = pd.to_numeric(df_imp["Valor da Comissão a Receber"], errors="coerce").fillna(
-                        df_imp["Prêmio Líquido"] * (df_imp["Percentual de Comissão (%)"] / 100.0)
-                    )
+                    com_imp_calc = (df_imp["Prêmio Líquido"] * (df_imp["Percentual de Comissão (%)"] / 100.0)).round(2)
+                    df_imp["Valor da Comissão a Receber"] = pd.to_numeric(df_imp["Valor da Comissão a Receber"], errors="coerce").fillna(com_imp_calc)
 
                     st.session_state.carteira_df = pd.concat(
                         [padronizar_colunas_df(st.session_state.carteira_df), df_imp],
@@ -1158,15 +1159,13 @@ with aba_dashboard:
             if mes_dash_sel != "Todos":
                 df_recorte_ma = df_recorte_ma[df_recorte_ma["Mes_Num"] == mes_dash_sel]
 
-            premio_ma_d = df_recorte_ma["Prêmio Líquido"].sum()
-            comissao_ma_d = df_recorte_ma["Valor da Comissão a Receber"].sum()
-            com_med_ma_d = (comissao_ma_d / premio_ma_d * 100) if premio_ma_d > 0 else 0.0
+            premio_ma_d = float(pd.to_numeric(df_recorte_ma["Prêmio Líquido"], errors="coerce").fillna(0.0).sum())
+            comissao_ma_d = float(pd.to_numeric(df_recorte_ma["Valor da Comissão a Receber"], errors="coerce").fillna(0.0).sum())
 
-            rm1, rm2, rm3, rm4 = st.columns(4)
+            rm1, rm2, rm3 = st.columns(3)
             rm1.metric("Prêmio Líquido (Período)", format_brl(premio_ma_d))
             rm2.metric("Comissão a Receber (Período)", format_brl(comissao_ma_d))
-            rm3.metric("Comissão Média (Período)", f"{com_med_ma_d:.2f}%")
-            rm4.metric("Registros (Período)", f"{len(df_recorte_ma)}")
+            rm3.metric("Registros (Período)", f"{len(df_recorte_ma)}")
 
         st.markdown("---")
 
