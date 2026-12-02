@@ -425,15 +425,33 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
 
     df["Dias_Para_Vencer"] = (df["Fim de Vigência"] - hoje).dt.days
 
-    df_apolices_only = df[df["Tipo de Documento"] == "Apólice"]
-    max_fim_map = df_apolices_only.groupby("Nome do Cliente")["Fim de Vigência"].max().to_dict()
-    df["Max_Fim_Apolice"] = df["Nome do Cliente"].map(max_fim_map)
-    df["Ja_Renovada"] = (df["Tipo de Documento"] == "Apólice") & (df["Fim de Vigência"] < df["Max_Fim_Apolice"])
+    # Só considera como renovada quando existe um registro posterior com Tipo de Negócio == "Renovação"
+    df_renovacoes = df[
+        (df["Tipo de Documento"] == "Apólice") &
+        (df["Tipo de Negócio"] == "Renovação")
+    ]
+    max_fim_renovacao_map = df_renovacoes.groupby("Nome do Cliente")["Fim de Vigência"].max().to_dict()
+
+    def verificar_ja_renovada(row):
+        if row["Tipo de Documento"] != "Apólice":
+            return False
+        if row["Tipo de Negócio"] == "Renovação":
+            return False
+        max_fim_ren = max_fim_renovacao_map.get(row["Nome do Cliente"], pd.NaT)
+        if pd.notna(max_fim_ren) and pd.notna(row["Fim de Vigência"]) and row["Fim de Vigência"] < max_fim_ren:
+            return True
+        return False
+
+    df["Ja_Renovada"] = df.apply(verificar_ja_renovada, axis=1)
 
     def classificar_status(row):
         if row["Tipo de Documento"] == "Endosso":
             return "📄 Endosso"
-        if row["Ja_Renovada"] or row["Status_Acao_Renovacao"] == "Renovado":
+        if row["Tipo de Negócio"] == "Renovação" and (
+            row["Status_Acao_Renovacao"] == "Renovado" or row["Ja_Renovada"]
+        ):
+            return "🔵 Renovada (Ciclo Anterior)"
+        if row["Ja_Renovada"]:
             return "🔵 Renovada (Ciclo Anterior)"
         if row["Status_Acao_Renovacao"] == "Não Renovado":
             return "⚪ Não Renovado"
@@ -467,6 +485,9 @@ def gerar_comparativo_renovacoes(df: pd.DataFrame) -> pd.DataFrame:
         for i in range(1, len(grupo)):
             ant = grupo.iloc[i - 1]
             atu = grupo.iloc[i]
+
+            if atu["Tipo de Negócio"] != "Renovação":
+                continue
 
             p_ant = float(ant["Prêmio Líquido"])
             p_atu = float(atu["Prêmio Líquido"])
