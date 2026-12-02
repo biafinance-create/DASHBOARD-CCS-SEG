@@ -1045,16 +1045,6 @@ with aba_dashboard:
             (df_filtrado_geral["Status_Renovacao"].isin(status_sel))
         ]
 
-        alertas_10_dias = df[
-            (df["Tipo de Documento"] == "Apólice") &
-            (~df["Ja_Renovada"]) &
-            (df["Status_Acao_Renovacao"] == "Pendente") &
-            (df["Dias_Para_Vencer"] >= 0) &
-            (df["Dias_Para_Vencer"] <= 10) &
-            (df["Seguradora"].isin(seguradoras_sel)) &
-            (df["Corretor Responsável"].isin(corretores_sel))
-        ]
-
         # ==========================================
         # CONSULTA POR MÊS E ANO (BASEADO NOS DADOS CADASTRADOS)
         # ==========================================
@@ -1100,13 +1090,37 @@ with aba_dashboard:
 
         st.markdown("---")
 
-        st.subheader("🔔 Alertas de Renovação — Vencimento nos Próximos 10 Dias")
+        # ==========================================
+        # ALERTAS DE RENOVAÇÃO (FILTRO 10, 15 OU 30 DIAS)
+        # ==========================================
+        col_al_tit, col_al_filt = st.columns([3, 2], vertical_alignment="center")
+        with col_al_filt:
+            prazo_alerta_dias = st.radio(
+                "Janela de vencimento:",
+                options=[10, 15, 30],
+                format_func=lambda d: f"{d} dias",
+                horizontal=True,
+                key="filtro_prazo_alerta_dias"
+            )
 
-        if alertas_10_dias.empty:
-            st.success("✅ Nenhuma apólice pendente vencendo nos próximos 10 dias.")
+        with col_al_tit:
+            st.subheader(f"🔔 Alertas de Renovação — Vencimento nos Próximos {prazo_alerta_dias} Dias")
+
+        alertas_prazo = df[
+            (df["Tipo de Documento"] == "Apólice") &
+            (~df["Ja_Renovada"]) &
+            (df["Status_Acao_Renovacao"] == "Pendente") &
+            (df["Dias_Para_Vencer"] >= 0) &
+            (df["Dias_Para_Vencer"] <= prazo_alerta_dias) &
+            (df["Seguradora"].isin(seguradoras_sel)) &
+            (df["Corretor Responsável"].isin(corretores_sel))
+        ]
+
+        if alertas_prazo.empty:
+            st.success(f"✅ Nenhuma apólice pendente vencendo nos próximos {prazo_alerta_dias} dias.")
         else:
-            st.warning(f"Atenção: Existem **{len(alertas_10_dias)}** apólices a menos de 10 dias do fim da vigência.")
-            alertas_ordenados = alertas_10_dias.sort_values("Dias_Para_Vencer")
+            st.warning(f"Atenção: Existem **{len(alertas_prazo)}** apólices a menos de {prazo_alerta_dias} dias do fim da vigência.")
+            alertas_ordenados = alertas_prazo.sort_values("Dias_Para_Vencer")
 
             for row_idx, r_alerta in alertas_ordenados.iterrows():
                 with st.container(border=True):
