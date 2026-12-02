@@ -522,12 +522,106 @@ else:
 if not st.secrets.get("GITHUB_TOKEN", None):
     st.warning("⚠️ **Aviso de Armazenamento:** Configure o `GITHUB_TOKEN` nos *Secrets* do Streamlit Cloud para que seus dados fiquem salvos permanentemente ao recarregar a página.")
 
-aba_dashboard, aba_cadastro, aba_renovacoes, aba_mes_emissao = st.tabs([
+aba_dashboard, aba_mes_ano, aba_cadastro, aba_renovacoes, aba_mes_emissao = st.tabs([
     "📊 Dashboard",
+    "🗓️ Mês e Ano",
     "➕ Lançar / Gerenciar Dados",
     "🔄 Renovações",
     "📅 Agenda por Mês"
 ])
+
+# ==========================================
+# NOVA ABA: ESCOLHA DO MÊS E DO ANO (BASEADO NOS DADOS CADASTRADOS)
+# ==========================================
+with aba_mes_ano:
+    st.subheader("🗓️ Consulta por Mês e Ano de Produção")
+    st.caption("Escolha o ano e o mês de produção com base nos lançamentos cadastrados na carteira.")
+
+    if st.session_state.carteira_df.empty:
+        st.info("📭 Nenhum registro cadastrado ainda. Vá até a aba **➕ Lançar / Gerenciar Dados** para cadastrar suas apólices ou importar uma planilha.")
+    else:
+        df_ma_base = processar_dados(st.session_state.carteira_df)
+
+        anos_cadastrados = sorted(df_ma_base["Ano_Prod_Int"].dropna().unique().astype(int), reverse=True)
+        opcoes_ano_ma = ["Todos"] + anos_cadastrados
+
+        col_sel_a, col_sel_m = st.columns(2)
+        with col_sel_a:
+            ano_ma_sel = st.selectbox(
+                "Selecione o Ano de Produção:",
+                options=opcoes_ano_ma,
+                format_func=lambda a: "Todos os anos" if a == "Todos" else str(a),
+                key="sel_ano_mes_ano"
+            )
+
+        if ano_ma_sel == "Todos":
+            df_para_meses = df_ma_base
+        else:
+            df_para_meses = df_ma_base[df_ma_base["Ano_Prod_Int"] == ano_ma_sel]
+
+        meses_cadastrados = sorted(df_para_meses["Mes_Num"].dropna().unique().astype(int))
+        opcoes_mes_ma = ["Todos"] + meses_cadastrados
+
+        with col_sel_m:
+            mes_ma_sel = st.selectbox(
+                "Selecione o Mês de Produção:",
+                options=opcoes_mes_ma,
+                format_func=lambda m: "Todos os meses" if m == "Todos" else f"{MESES_PT[m]} — {MESES_COMPLETOS_PT[m]}",
+                key="sel_mes_mes_ano"
+            )
+
+        df_ma_filtrado = df_para_meses.copy()
+        if mes_ma_sel != "Todos":
+            df_ma_filtrado = df_ma_filtrado[df_ma_filtrado["Mes_Num"] == mes_ma_sel]
+
+        premio_ma = df_ma_filtrado["Prêmio Líquido"].sum()
+        comissao_ma = df_ma_filtrado["Valor da Comissão a Receber"].sum()
+        comissao_media_ma = (comissao_ma / premio_ma * 100) if premio_ma > 0 else 0.0
+        qtd_ma = len(df_ma_filtrado)
+
+        st.markdown("---")
+        m_c1, m_c2, m_c3, m_c4 = st.columns(4)
+        m_c1.metric("Prêmio Líquido", format_brl(premio_ma))
+        m_c2.metric("Comissão a Receber", format_brl(comissao_ma))
+        m_c3.metric("Comissão Média", f"{comissao_media_ma:.2f}%")
+        m_c4.metric("Lançamentos no Período", f"{qtd_ma} registro(s)")
+
+        if df_ma_filtrado.empty:
+            st.info("Nenhum lançamento encontrado para a combinação de mês e ano selecionada.")
+        else:
+            st.markdown("#### Resumo por Tipo de Negócio")
+            df_resumo_tipo = (
+                df_ma_filtrado.groupby("Tipo de Negócio", as_index=False)
+                .agg(
+                    Quantidade=("Nome do Cliente", "count"),
+                    Prêmio_Total=("Prêmio Líquido", "sum"),
+                    Comissão_Total=("Valor da Comissão a Receber", "sum")
+                )
+            )
+            df_resumo_tipo["Prêmio_Total"] = df_resumo_tipo["Prêmio_Total"].apply(format_brl)
+            df_resumo_tipo["Comissão_Total"] = df_resumo_tipo["Comissão_Total"].apply(format_brl)
+            df_resumo_tipo.rename(columns={
+                "Prêmio_Total": "Prêmio Líquido",
+                "Comissão_Total": "Comissão a Receber"
+            }, inplace=True)
+            st.dataframe(df_resumo_tipo, use_container_width=True, hide_index=True)
+
+            st.markdown("#### Lançamentos do Período Selecionado")
+            df_ma_exib = df_ma_filtrado.sort_values(["Data de Emissão", "Nome do Cliente"], ascending=[False, True])[[
+                "Nome do Cliente", "Tipo de Documento", "Tipo de Negócio", "Data de Emissão",
+                "Mês de Produção", "Ano de Produção", "Início de Vigência", "Fim de Vigência",
+                "Seguradora", "Corretor Responsável", "Prêmio Líquido",
+                "Percentual de Comissão (%)", "Valor da Comissão a Receber"
+            ]].copy()
+
+            df_ma_exib["Data de Emissão"] = df_ma_exib["Data de Emissão"].dt.strftime("%d/%m/%Y").fillna("-")
+            df_ma_exib["Início de Vigência"] = df_ma_exib["Início de Vigência"].dt.strftime("%d/%m/%Y").fillna("-")
+            df_ma_exib["Fim de Vigência"] = df_ma_exib["Fim de Vigência"].dt.strftime("%d/%m/%Y").fillna("-")
+            df_ma_exib["Prêmio Líquido"] = df_ma_exib["Prêmio Líquido"].apply(format_brl)
+            df_ma_exib["Percentual de Comissão (%)"] = df_ma_exib["Percentual de Comissão (%)"].apply(lambda x: f"{x:.2f}%")
+            df_ma_exib["Valor da Comissão a Receber"] = df_ma_exib["Valor da Comissão a Receber"].apply(format_brl)
+
+            st.dataframe(df_ma_exib, use_container_width=True, hide_index=True)
 
 # ==========================================
 # ABA 2: LANÇAR / GERENCIAR DADOS
