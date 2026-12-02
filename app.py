@@ -646,19 +646,11 @@ with aba_cadastro:
     else:
         st.caption("Clique no nome do segurado abaixo para expandir todo o histórico dele (apólices, renovações e endossos), editar células ou excluir linhas.")
 
-        col_busca_ed, col_limpar_ed = st.columns([4, 1])
-        with col_busca_ed:
-            busca_edicao = st.text_input(
-                "🔎 Buscar segurado para editar:",
-                placeholder="Digite o nome do segurado...",
-                key="busca_edicao_cliente"
-            )
-        with col_limpar_ed:
-            st.markdown("<br>", unsafe_allow_html=True)
-            if st.button("🗑️ Limpar Toda a Base"):
-                st.session_state.carteira_df = pd.DataFrame(columns=COLUNAS_PADRAO)
-                salvar_dados_persistentes(st.session_state.carteira_df)
-                st.rerun()
+        busca_edicao = st.text_input(
+            "🔎 Buscar segurado para editar:",
+            placeholder="Digite o nome do segurado...",
+            key="busca_edicao_cliente"
+        )
 
         clientes_ordenados = sorted(df_atual_base["Nome do Cliente"].dropna().unique())
         if busca_edicao.strip():
