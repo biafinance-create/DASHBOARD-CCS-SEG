@@ -8,6 +8,7 @@ import base64
 import io
 import os
 import hashlib
+import unicodedata
 
 # ==========================================
 # CONFIGURAÇÃO DA PÁGINA
@@ -149,6 +150,14 @@ def format_brl(valor: float) -> str:
 
 def gerar_chave_cliente(nome: str) -> str:
     return hashlib.md5(nome.encode("utf-8")).hexdigest()[:10]
+
+def obter_letra_inicial(nome: str) -> str:
+    s = str(nome).strip()
+    if not s:
+        return "#"
+    sem_acento = unicodedata.normalize("NFKD", s).encode("ASCII", "ignore").decode("ASCII")
+    ch = sem_acento[0].upper()
+    return ch if "A" <= ch <= "Z" else "#"
 
 def somar_um_ano(data_base: date) -> date:
     try:
@@ -425,7 +434,6 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
 
     df["Dias_Para_Vencer"] = (df["Fim de Vigência"] - hoje).dt.days
 
-    # Só considera como renovada quando existe um registro posterior com Tipo de Negócio == "Renovação"
     df_renovacoes = df[
         (df["Tipo de Documento"] == "Apólice") &
         (df["Tipo de Negócio"] == "Renovação")
@@ -705,20 +713,38 @@ with aba_cadastro:
     else:
         st.caption("Clique no nome do segurado abaixo para expandir todo o histórico dele (apólices, renovações e endossos), editar células ou excluir linhas.")
 
-        busca_edicao = st.text_input(
-            "🔎 Buscar segurado para editar:",
-            placeholder="Digite o nome do segurado...",
-            key="busca_edicao_cliente"
+        todos_clientes_base = sorted(
+            df_atual_base["Nome do Cliente"].dropna().unique(),
+            key=lambda n: unicodedata.normalize("NFKD", str(n)).encode("ASCII", "ignore").decode("ASCII").upper()
         )
+        letras_presentes = sorted({obter_letra_inicial(c) for c in todos_clientes_base if obter_letra_inicial(c) != "#"})
+        opcoes_letras = ["Todas"] + letras_presentes + (["#"] if any(obter_letra_inicial(c) == "#" for c in todos_clientes_base) else [])
 
-        clientes_ordenados = sorted(df_atual_base["Nome do Cliente"].dropna().unique())
+        col_ed_busca, col_ed_letra = st.columns([3, 2])
+        with col_ed_busca:
+            busca_edicao = st.text_input(
+                "🔎 Buscar segurado para editar:",
+                placeholder="Digite o nome do segurado...",
+                key="busca_edicao_cliente"
+            )
+        with col_ed_letra:
+            letra_edicao = st.selectbox(
+                "🔤 Ordem alfabética (Letra inicial):",
+                options=opcoes_letras,
+                format_func=lambda l: "Todas as letras (A–Z)" if l == "Todas" else ("Números / Outros (#)" if l == "#" else f"Letra {l}"),
+                key="filtro_letra_edicao"
+            )
+
+        clientes_ordenados = todos_clientes_base
+        if letra_edicao != "Todas":
+            clientes_ordenados = [c for c in clientes_ordenados if obter_letra_inicial(c) == letra_edicao]
         if busca_edicao.strip():
             clientes_ordenados = [
                 c for c in clientes_ordenados if busca_edicao.strip().lower() in c.lower()
             ]
 
         if not clientes_ordenados:
-            st.warning(f"Nenhum segurado encontrado para **'{busca_edicao}'**.")
+            st.warning("Nenhum segurado encontrado para o filtro selecionado.")
         else:
             st.caption(f"Mostrando **{len(clientes_ordenados)}** segurado(s) único(s) ({len(df_atual_base)} registro(s) no total).")
 
