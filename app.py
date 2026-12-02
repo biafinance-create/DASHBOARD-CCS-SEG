@@ -38,7 +38,8 @@ COLUNAS_PADRAO = [
     "Corretor Responsável",
     "Prêmio Líquido",
     "Percentual de Comissão (%)",
-    "Valor da Comissão a Receber"
+    "Valor da Comissão a Receber",
+    "Status_Acao_Renovacao"
 ]
 
 MESES_PT = {
@@ -70,12 +71,16 @@ def padronizar_colunas_df(df: pd.DataFrame) -> pd.DataFrame:
                 df[col] = "Apólice"
             elif col == "Tipo de Negócio":
                 df[col] = "Seguro Novo"
+            elif col == "Status_Acao_Renovacao":
+                df[col] = "Pendente"
             else:
                 df[col] = None
     df = df[COLUNAS_PADRAO].copy()
     df["Nome do Cliente"] = df["Nome do Cliente"].fillna("").astype(str).str.strip()
     df["Tipo de Documento"] = df["Tipo de Documento"].fillna("Apólice")
     df["Tipo de Negócio"] = df["Tipo de Negócio"].fillna("Seguro Novo")
+    df["Status_Acao_Renovacao"] = df["Status_Acao_Renovacao"].fillna("Pendente").astype(str).str.strip()
+    df.loc[df["Status_Acao_Renovacao"] == "", "Status_Acao_Renovacao"] = "Pendente"
     for col_dt in ["Data de Emissão", "Início de Vigência", "Fim de Vigência"]:
         df[col_dt] = pd.to_datetime(df[col_dt], errors="coerce")
     df["Ano de Produção"] = pd.to_numeric(df["Ano de Produção"], errors="coerce").fillna(datetime.now().year).astype(int)
@@ -160,7 +165,6 @@ def atualizar_fim_vigencia():
     st.session_state.input_fim_vig = somar_um_ano(st.session_state.input_inicio_vig)
 
 def preencher_endosso_cliente_existente():
-    """Quando o usuário escolhe 'Endosso' e seleciona um cliente da base, preenche dados da apólice ativa."""
     cliente_sel = st.session_state.get("input_cliente_endosso_sel", "-- Digitar manualmente --")
     if cliente_sel == "-- Digitar manualmente --":
         return
@@ -233,7 +237,8 @@ def adicionar_apolice_callback():
         "Corretor Responsável": corr,
         "Prêmio Líquido": premio,
         "Percentual de Comissão (%)": pct,
-        "Valor da Comissão a Receber": comissao
+        "Valor da Comissão a Receber": comissao,
+        "Status_Acao_Renovacao": "Pendente"
     }])
 
     st.session_state.carteira_df = pd.concat(
@@ -279,6 +284,9 @@ def registrar_renovacao_callback():
     pct = float(st.session_state.ren_pct)
     comissao = round(premio * (pct / 100.0), 2)
 
+    # Marca o ciclo anterior como Renovado para que saia automaticamente dos alertas
+    df_base.loc[idx_sel, "Status_Acao_Renovacao"] = "Renovado"
+
     novo_registro_ren = pd.DataFrame([{
         "Nome do Cliente": nome_cliente,
         "Tipo de Documento": "Apólice",
@@ -292,7 +300,8 @@ def registrar_renovacao_callback():
         "Corretor Responsável": corr,
         "Prêmio Líquido": premio,
         "Percentual de Comissão (%)": pct,
-        "Valor da Comissão a Receber": comissao
+        "Valor da Comissão a Receber": comissao,
+        "Status_Acao_Renovacao": "Pendente"
     }])
 
     st.session_state.carteira_df = pd.concat(
@@ -303,6 +312,16 @@ def registrar_renovacao_callback():
 
     st.session_state.msg_erro_renovacao = ""
     st.session_state.msg_sucesso_renovacao = f"Renovação de **{nome_cliente}** registrada e salva permanentemente!"
+
+def marcar_acao_alerta(row_idx, escolha_label):
+    if escolha_label == "-- Selecione --":
+        return
+    df_base = padronizar_colunas_df(st.session_state.carteira_df)
+    if row_idx in df_base.index:
+        df_base.loc[row_idx, "Status_Acao_Renovacao"] = escolha_label
+        st.session_state.carteira_df = df_base
+        salvar_dados_persistentes(st.session_state.carteira_df)
+        st.session_state[f"alerta_sel_{row_idx}"] = "-- Selecione --"
 
 # Inicialização e migração segura do session_state
 hoje_init = date.today()
@@ -338,7 +357,6 @@ if "msg_erro_cadastro" not in st.session_state:
 if "msg_sucesso_cadastro" not in st.session_state:
     st.session_state.msg_sucesso_cadastro = ""
 
-# Estados da aba Renovações
 if "ren_idx_carregado" not in st.session_state:
     st.session_state.ren_idx_carregado = None
 if "ren_seguradora" not in st.session_state:
@@ -415,8 +433,10 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
     def classificar_status(row):
         if row["Tipo de Documento"] == "Endosso":
             return "📄 Endosso"
-        if row["Ja_Renovada"]:
+        if row["Ja_Renovada"] or row["Status_Acao_Renovacao"] == "Renovado":
             return "🔵 Renovada (Ciclo Anterior)"
+        if row["Status_Acao_Renovacao"] == "Não Renovado":
+            return "⚪ Não Renovado"
         dias = row["Dias_Para_Vencer"]
         if pd.isna(dias):
             return "Indefinido"
@@ -433,7 +453,6 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 def gerar_comparativo_renovacoes(df: pd.DataFrame) -> pd.DataFrame:
-    """Cruza cada apólice renovada com o ciclo imediatamente anterior do mesmo segurado (ignora endossos)."""
     df_ap = df[df["Tipo de Documento"] == "Apólice"].copy()
     if df_ap.empty or len(df_ap) < 2:
         return pd.DataFrame()
@@ -603,6 +622,8 @@ with aba_cadastro:
                                 df_imp[col] = "Apólice"
                             elif col == "Tipo de Negócio":
                                 df_imp[col] = "Seguro Novo"
+                            elif col == "Status_Acao_Renovacao":
+                                df_imp[col] = "Pendente"
                             else:
                                 df_imp[col] = None
 
@@ -610,6 +631,7 @@ with aba_cadastro:
                     df_imp["Nome do Cliente"] = df_imp["Nome do Cliente"].fillna("").astype(str).str.strip()
                     df_imp["Tipo de Documento"] = df_imp["Tipo de Documento"].fillna("Apólice")
                     df_imp["Tipo de Negócio"] = df_imp["Tipo de Negócio"].fillna("Seguro Novo")
+                    df_imp["Status_Acao_Renovacao"] = df_imp["Status_Acao_Renovacao"].fillna("Pendente")
                     df_imp["Data de Emissão"] = pd.to_datetime(df_imp["Data de Emissão"], dayfirst=True, errors="coerce")
                     df_imp["Início de Vigência"] = pd.to_datetime(df_imp["Início de Vigência"], dayfirst=True, errors="coerce")
                     df_imp["Fim de Vigência"] = pd.to_datetime(df_imp["Fim de Vigência"], dayfirst=True, errors="coerce")
@@ -712,6 +734,7 @@ with aba_cadastro:
                             "Prêmio Líquido": st.column_config.NumberColumn("Prêmio Líquido (R$)", format="R$ %.2f"),
                             "Percentual de Comissão (%)": st.column_config.NumberColumn("Comissão (%)", format="%.2f%%"),
                             "Valor da Comissão a Receber": st.column_config.NumberColumn("Comissão a Receber (R$)", format="R$ %.2f"),
+                            "Status_Acao_Renovacao": st.column_config.SelectboxColumn("Ação Renovação", options=["Pendente", "Renovado", "Não Renovado"]),
                         },
                         key=f"editor_cli_{chave_cli}"
                     )
@@ -1045,6 +1068,7 @@ with aba_dashboard:
         alertas_10_dias = df[
             (df["Tipo de Documento"] == "Apólice") &
             (~df["Ja_Renovada"]) &
+            (df["Status_Acao_Renovacao"] == "Pendente") &
             (df["Dias_Para_Vencer"] >= 0) &
             (df["Dias_Para_Vencer"] <= 10) &
             (df["Seguradora"].isin(seguradoras_sel)) &
@@ -1091,17 +1115,32 @@ with aba_dashboard:
             st.success("✅ Nenhuma apólice pendente vencendo nos próximos 10 dias.")
         else:
             st.warning(f"Atenção: Existem **{len(alertas_10_dias)}** apólices a menos de 10 dias do fim da vigência.")
-            df_alertas_exib = alertas_10_dias.sort_values("Dias_Para_Vencer")[
-                ["Nome do Cliente", "Seguradora", "Corretor Responsável", "Início de Vigência", "Fim de Vigência", "Dias_Para_Vencer", "Prêmio Líquido", "Valor da Comissão a Receber"]
-            ].copy()
+            alertas_ordenados = alertas_10_dias.sort_values("Dias_Para_Vencer")
 
-            df_alertas_exib["Início de Vigência"] = df_alertas_exib["Início de Vigência"].dt.strftime("%d/%m/%Y")
-            df_alertas_exib["Fim de Vigência"] = df_alertas_exib["Fim de Vigência"].dt.strftime("%d/%m/%Y")
-            df_alertas_exib["Prêmio Líquido"] = df_alertas_exib["Prêmio Líquido"].apply(format_brl)
-            df_alertas_exib["Valor da Comissão a Receber"] = df_alertas_exib["Valor da Comissão a Receber"].apply(format_brl)
-            df_alertas_exib.rename(columns={"Dias_Para_Vencer": "Dias Restantes"}, inplace=True)
+            for row_idx, r_alerta in alertas_ordenados.iterrows():
+                with st.container(border=True):
+                    ca1, ca2, ca3, ca4, ca5, ca6 = st.columns([2.2, 1.3, 1.3, 1.2, 1.4, 2.0], vertical_alignment="center")
+                    ca1.markdown(f"**{r_alerta['Nome do Cliente']}**")
+                    ca2.caption(f"Seguradora: **{r_alerta['Seguradora']}**")
+                    ca3.caption(f"Corretor: **{r_alerta['Corretor Responsável']}**")
+                    fim_al_str = r_alerta["Fim de Vigência"].strftime("%d/%m/%Y") if pd.notna(r_alerta["Fim de Vigência"]) else "-"
+                    ca4.caption(f"Vence: **{fim_al_str}** ({int(r_alerta['Dias_Para_Vencer'])}d)")
+                    ca5.caption(f"Prêmio: **{format_brl(r_alerta['Prêmio Líquido'])}**")
 
-            st.dataframe(df_alertas_exib, use_container_width=True, hide_index=True)
+                    chave_sel_al = f"alerta_sel_{row_idx}"
+                    if chave_sel_al not in st.session_state:
+                        st.session_state[chave_sel_al] = "-- Selecione --"
+
+                    escolha_al = ca6.selectbox(
+                        "Status da renovação",
+                        options=["-- Selecione --", "Renovado", "Não Renovado"],
+                        key=chave_sel_al,
+                        label_visibility="collapsed"
+                    )
+
+                    if escolha_al != "-- Selecione --":
+                        marcar_acao_alerta(row_idx, escolha_al)
+                        st.rerun()
 
         st.markdown("---")
 
