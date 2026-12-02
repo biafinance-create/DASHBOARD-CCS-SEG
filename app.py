@@ -862,7 +862,7 @@ with aba_renovacoes:
                 return f"{r['Nome do Cliente']}  |  {r['Seguradora']}  |  Vence em: {fim_str}"
 
             idx_selecionado = st.selectbox(
-                f"Selecione o Segurado / Apólice Base para Renovar ({len(indices_mais_recentes)} encontrado(s)):",
+                "Selecione o Segurado / Apólice Base para Renovar:",
                 options=indices_mais_recentes,
                 format_func=formatar_opcao_cliente,
                 key="ren_apolice_idx",
