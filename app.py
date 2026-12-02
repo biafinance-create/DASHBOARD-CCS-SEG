@@ -13,7 +13,7 @@ import hashlib
 # CONFIGURAÇÃO DA PÁGINA
 # ==========================================
 LOGO_PATH = None
-for nome_logo in ["logo.png", "logo.jpeg", "logo.jpg"]:
+for nome_logo in ["logo.png", "logo.jpeg", "logo.jpg", "WhatsApp Image 2026-12-02 at 10.06.05.jpeg"]:
     if os.path.exists(nome_logo):
         LOGO_PATH = nome_logo
         break
@@ -284,7 +284,6 @@ def registrar_renovacao_callback():
     pct = float(st.session_state.ren_pct)
     comissao = round(premio * (pct / 100.0), 2)
 
-    # Marca o ciclo anterior como Renovado para que saia automaticamente dos alertas
     df_base.loc[idx_sel, "Status_Acao_Renovacao"] = "Renovado"
 
     novo_registro_ren = pd.DataFrame([{
@@ -313,15 +312,16 @@ def registrar_renovacao_callback():
     st.session_state.msg_erro_renovacao = ""
     st.session_state.msg_sucesso_renovacao = f"Renovação de **{nome_cliente}** registrada e salva permanentemente!"
 
-def marcar_acao_alerta(row_idx, escolha_label):
+def marcar_acao_alerta_callback(chave_sel, row_idx):
+    escolha_label = st.session_state.get(chave_sel, "-- Selecione --")
     if escolha_label == "-- Selecione --":
         return
+
     df_base = padronizar_colunas_df(st.session_state.carteira_df)
     if row_idx in df_base.index:
         df_base.loc[row_idx, "Status_Acao_Renovacao"] = escolha_label
         st.session_state.carteira_df = df_base
         salvar_dados_persistentes(st.session_state.carteira_df)
-        st.session_state[f"alerta_sel_{row_idx}"] = "-- Selecione --"
 
 # Inicialização e migração segura do session_state
 hoje_init = date.today()
@@ -1128,19 +1128,14 @@ with aba_dashboard:
                     ca5.caption(f"Prêmio: **{format_brl(r_alerta['Prêmio Líquido'])}**")
 
                     chave_sel_al = f"alerta_sel_{row_idx}"
-                    if chave_sel_al not in st.session_state:
-                        st.session_state[chave_sel_al] = "-- Selecione --"
-
-                    escolha_al = ca6.selectbox(
+                    ca6.selectbox(
                         "Status da renovação",
                         options=["-- Selecione --", "Renovado", "Não Renovado"],
                         key=chave_sel_al,
+                        on_change=marcar_acao_alerta_callback,
+                        args=(chave_sel_al, row_idx),
                         label_visibility="collapsed"
                     )
-
-                    if escolha_al != "-- Selecione --":
-                        marcar_acao_alerta(row_idx, escolha_al)
-                        st.rerun()
 
         st.markdown("---")
 
