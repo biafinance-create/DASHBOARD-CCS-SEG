@@ -366,6 +366,9 @@ if "carteira_df" not in st.session_state:
 else:
     st.session_state.carteira_df = padronizar_colunas_df(st.session_state.carteira_df)
 
+if "seguradora_clicada_dash" not in st.session_state:
+    st.session_state.seguradora_clicada_dash = None
+
 if "input_tipo_doc" not in st.session_state:
     st.session_state.input_tipo_doc = "Apólice"
 if "input_cliente" not in st.session_state:
@@ -1505,22 +1508,122 @@ with aba_dashboard:
         st.markdown("---")
 
         # ==========================================
-        # DISTRIBUIÇÃO DA CARTEIRA (APENAS SEGURADORA)
+        # DISTRIBUIÇÃO DA CARTEIRA (CLIQUE NA SEGURADORA -> CLIENTES)
         # ==========================================
         st.subheader(f"🏢 Distribuição da Carteira ({ano_atual_sel})")
 
         if not df_ano_atual.empty:
-            df_seg = df_ano_atual.groupby("Seguradora", as_index=False)["Prêmio Líquido"].sum()
+            df_seg = (
+                df_ano_atual.groupby("Seguradora", as_index=False)["Prêmio Líquido"]
+                .sum()
+                .sort_values("Prêmio Líquido", ascending=False)
+            )
+            lista_seg_graf = df_seg["Seguradora"].tolist()
+
             fig_seg = px.pie(
                 df_seg,
                 names="Seguradora",
                 values="Prêmio Líquido",
-                title="Participação de Prêmio Líquido por Seguradora",
+                title="Participação de Prêmio Líquido por Seguradora (clique na fatia para ver os clientes)",
                 hole=0.45,
                 color_discrete_sequence=px.colors.qualitative.Safe
             )
             fig_seg.update_layout(height=400, margin=dict(l=20, r=20, t=50, b=20))
-            st.plotly_chart(fig_seg, use_container_width=True)
+
+            evento_seg = st.plotly_chart(
+                fig_seg,
+                use_container_width=True,
+                key="grafico_distribuicao_seguradoras",
+                on_select="rerun",
+                selection_mode="points"
+            )
+
+            if evento_seg and hasattr(evento_seg, "selection") and evento_seg.selection.points:
+                ponto_sel = evento_seg.selection.points[0]
+                seg_clicada = ponto_sel.get("label", None)
+                if not seg_clicada and "point_number" in ponto_sel:
+                    idx_p = ponto_sel["point_number"]
+                    if isinstance(idx_p, int) and 0 <= idx_p < len(lista_seg_graf):
+                        seg_clicada = lista_seg_graf[idx_p]
+                if seg_clicada in lista_seg_graf:
+                    st.session_state.seguradora_clicada_dash = seg_clicada
+
+            opcoes_seg_detalhe = ["-- Selecione uma seguradora --"] + lista_seg_graf
+            idx_seg_atual = (
+                opcoes_seg_detalhe.index(st.session_state.seguradora_clicada_dash)
+                if st.session_state.seguradora_clicada_dash in lista_seg_graf
+                else 0
+            )
+
+            col_sel_seg, col_limp_seg = st.columns([4, 1], vertical_alignment="bottom")
+            with col_sel_seg:
+                seguradora_aberta = st.selectbox(
+                    "📋 Clientes da Seguradora selecionada:",
+                    options=opcoes_seg_detalhe,
+                    index=idx_seg_atual,
+                    key="selectbox_seguradora_clientes_dash"
+                )
+            with col_limp_seg:
+                if st.button("✖ Limpar seleção", key="btn_limpar_seg_dash"):
+                    st.session_state.seguradora_clicada_dash = None
+                    st.rerun()
+
+            if seguradora_aberta != "-- Selecione uma seguradora --":
+                st.session_state.seguradora_clicada_dash = seguradora_aberta
+                df_cli_seg = df_ano_atual[df_ano_atual["Seguradora"] == seguradora_aberta].sort_values(
+                    ["Nome do Cliente", "Início de Vigência", "Data de Emissão"],
+                    ascending=[True, True, True]
+                )
+
+                total_premio_seg = float(df_cli_seg["Prêmio Líquido"].sum())
+                total_com_seg = float(df_cli_seg["Valor da Comissão a Receber"].sum())
+                qtd_clientes_seg = df_cli_seg["Nome do Cliente"].nunique()
+
+                with st.container(border=True):
+                    st.markdown(f"#### 👥 Clientes da Seguradora: **{seguradora_aberta}**")
+                    ks1, ks2, ks3, ks4 = st.columns(4)
+                    ks1.metric("Clientes Únicos", f"{qtd_clientes_seg}")
+                    ks2.metric("Registros / Documentos", f"{len(df_cli_seg)}")
+                    ks3.metric("Prêmio Líquido Total", format_brl(total_premio_seg))
+                    ks4.metric("Comissão Total", format_brl(total_com_seg))
+
+                    df_resumo_cli_seg = (
+                        df_cli_seg.groupby("Nome do Cliente", as_index=False)
+                        .agg({
+                            "Tipo de Documento": "count",
+                            "Prêmio Líquido": "sum",
+                            "Valor da Comissão a Receber": "sum",
+                            "Comissao_Corretor": "sum",
+                            "Fim de Vigência": "max"
+                        })
+                        .rename(columns={"Tipo de Documento": "Qtd. Registros"})
+                        .sort_values("Prêmio Líquido", ascending=False)
+                    )
+
+                    df_resumo_cli_seg["Fim de Vigência"] = df_resumo_cli_seg["Fim de Vigência"].dt.strftime("%d/%m/%Y").fillna("-")
+                    df_resumo_cli_seg["Prêmio Líquido"] = df_resumo_cli_seg["Prêmio Líquido"].apply(format_brl)
+                    df_resumo_cli_seg["Valor da Comissão a Receber"] = df_resumo_cli_seg["Valor da Comissão a Receber"].apply(format_brl)
+                    df_resumo_cli_seg["Comissao_Corretor"] = df_resumo_cli_seg["Comissao_Corretor"].apply(format_brl)
+                    df_resumo_cli_seg.rename(columns={"Comissao_Corretor": "Comissão Corretor"}, inplace=True)
+
+                    st.dataframe(df_resumo_cli_seg, use_container_width=True, hide_index=True)
+
+                    with st.expander(f"🔎 Ver lançamentos individuais de {seguradora_aberta}"):
+                        df_det_seg = df_cli_seg[[
+                            "Nome do Cliente", "Tipo de Documento", "Tipo de Negócio",
+                            "Corretor Responsável", "Data de Emissão", "Início de Vigência",
+                            "Fim de Vigência", "Prêmio Líquido", "Percentual de Comissão (%)",
+                            "Valor da Comissão a Receber", "Comissao_Corretor"
+                        ]].copy()
+                        df_det_seg["Data de Emissão"] = df_det_seg["Data de Emissão"].dt.strftime("%d/%m/%Y").fillna("-")
+                        df_det_seg["Início de Vigência"] = df_det_seg["Início de Vigência"].dt.strftime("%d/%m/%Y").fillna("-")
+                        df_det_seg["Fim de Vigência"] = df_det_seg["Fim de Vigência"].dt.strftime("%d/%m/%Y").fillna("-")
+                        df_det_seg["Prêmio Líquido"] = df_det_seg["Prêmio Líquido"].apply(format_brl)
+                        df_det_seg["Percentual de Comissão (%)"] = df_det_seg["Percentual de Comissão (%)"].apply(lambda x: f"{x:.2f}%")
+                        df_det_seg["Valor da Comissão a Receber"] = df_det_seg["Valor da Comissão a Receber"].apply(format_brl)
+                        df_det_seg["Comissao_Corretor"] = df_det_seg["Comissao_Corretor"].apply(format_brl)
+                        df_det_seg.rename(columns={"Comissao_Corretor": "Comissão Corretor"}, inplace=True)
+                        st.dataframe(df_det_seg, use_container_width=True, hide_index=True)
         else:
             st.info("Sem dados de produção para exibir a participação por seguradora nos filtros selecionados.")
 
