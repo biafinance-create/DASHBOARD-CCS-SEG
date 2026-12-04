@@ -9,6 +9,7 @@ import io
 import os
 import hashlib
 import unicodedata
+import inspect
 import streamlit.components.v1 as components
 
 # ==========================================
@@ -30,6 +31,7 @@ st.set_page_config(
 OPCOES_CORRETOR = ["CCS SEG", "MARCO"]
 PCT_DESCONTO_BASE_MARCO = 0.1120
 PCT_COMISSAO_MARCO = 0.40
+SUPORTA_NEW_OPTIONS = "accept_new_options" in inspect.signature(st.selectbox).parameters
 
 COLUNAS_PADRAO = [
     "Nome do Cliente",
@@ -193,6 +195,70 @@ def somar_um_ano(data_base: date) -> date:
     except ValueError:
         return data_base.replace(year=data_base.year + 1, day=28)
 
+def obter_lista_clientes_cadastrados() -> list:
+    df_b = padronizar_colunas_df(st.session_state.carteira_df)
+    if df_b.empty:
+        return []
+    nomes = [str(x).strip() for x in df_b["Nome do Cliente"].dropna().unique() if str(x).strip()]
+    return sorted(set(nomes), key=normalizar_texto_ordenacao)
+
+def obter_lista_seguradoras_cadastradas() -> list:
+    df_b = padronizar_colunas_df(st.session_state.carteira_df)
+    if df_b.empty:
+        return []
+    segs = [str(x).strip() for x in df_b["Seguradora"].dropna().unique() if str(x).strip()]
+    return sorted(set(segs), key=normalizar_texto_ordenacao)
+
+def campo_autocomplete_cadastro(label: str, opcoes: list, key_texto: str, key_sel: str, placeholder: str, on_select_callback=None):
+    """Campo com busca dinâmica nos dados cadastrais enquanto digita, aceitando também novos nomes."""
+    if SUPORTA_NEW_OPTIONS:
+        atual = str(st.session_state.get(key_texto, "") or "").strip()
+        opcoes_final = list(opcoes)
+        if atual and atual not in opcoes_final:
+            opcoes_final = [atual] + opcoes_final
+        idx_sel = opcoes_final.index(atual) if atual in opcoes_final else None
+
+        def _sync_new_opt():
+            val = st.session_state.get(key_sel)
+            st.session_state[key_texto] = str(val).strip() if val else ""
+            if on_select_callback:
+                on_select_callback()
+
+        st.selectbox(
+            label,
+            options=opcoes_final,
+            index=idx_sel,
+            placeholder=placeholder,
+            accept_new_options=True,
+            key=key_sel,
+            on_change=_sync_new_opt
+        )
+    else:
+        st.text_input(label, placeholder=placeholder, key=key_texto)
+        if opcoes:
+            termo = str(st.session_state.get(key_texto, "") or "").strip().lower()
+            filtradas = [o for o in opcoes if termo in o.lower()] if termo else opcoes
+            if filtradas:
+                atual = str(st.session_state.get(key_texto, "") or "").strip()
+                op_lista = ["-- Selecionar dos cadastrados --"] + filtradas
+                idx_op = op_lista.index(atual) if atual in op_lista else 0
+
+                def _sync_fallback():
+                    val = st.session_state.get(key_sel, "-- Selecionar dos cadastrados --")
+                    if val and val != "-- Selecionar dos cadastrados --":
+                        st.session_state[key_texto] = val
+                        if on_select_callback:
+                            on_select_callback()
+
+                st.selectbox(
+                    f"Sugestões ({len(filtradas)})",
+                    options=op_lista,
+                    index=idx_op,
+                    key=key_sel,
+                    on_change=_sync_fallback,
+                    label_visibility="collapsed"
+                )
+
 def atualizar_producao_por_emissao():
     dt_em = st.session_state.input_emissao
     st.session_state.input_mes_prod = MESES_PT[dt_em.month]
@@ -205,16 +271,21 @@ def atualizar_por_inicio_vigencia():
     st.session_state.input_mes_prod = MESES_PT[dt_ini.month]
     st.session_state.input_ano_prod = int(dt_ini.year)
 
-def preencher_endosso_cliente_existente():
-    cliente_sel = st.session_state.get("input_cliente_endosso_sel", "-- Digitar manualmente --")
-    if cliente_sel == "-- Digitar manualmente --":
+def preencher_dados_se_cliente_existente():
+    """Ao selecionar um cliente já cadastrado no modo Endosso, preenche automaticamente seguradora, corretor e comissão."""
+    if st.session_state.get("input_tipo_doc") != "Endosso":
+        return
+    cliente_sel = str(st.session_state.get("input_cliente", "") or "").strip()
+    if not cliente_sel:
         return
     df_base = padronizar_colunas_df(st.session_state.carteira_df)
     df_cli = df_base[df_base["Nome do Cliente"] == cliente_sel].sort_values("Fim de Vigência", ascending=False)
     if not df_cli.empty:
         reg = df_cli.iloc[0]
-        st.session_state.input_cliente = str(reg["Nome do Cliente"])
-        st.session_state.input_seguradora = str(reg["Seguradora"])
+        seg_val = str(reg["Seguradora"]).strip()
+        st.session_state.input_seguradora = seg_val
+        if "input_seguradora_auto_sel" in st.session_state:
+            st.session_state.input_seguradora_auto_sel = seg_val if seg_val else None
         corr_val = str(reg["Corretor Responsável"]).strip()
         st.session_state.input_corretor = corr_val if corr_val in OPCOES_CORRETOR else "CCS SEG"
         st.session_state.input_pct = float(reg["Percentual de Comissão (%)"])
@@ -239,8 +310,11 @@ def preencher_campos_renovacao_por_idx(idx_sel):
         reg = df_base.loc[idx_sel]
         fim_anterior = pd.to_datetime(reg["Fim de Vigência"]).date() if pd.notna(reg["Fim de Vigência"]) else date.today()
         corr_ant = str(reg["Corretor Responsável"]).strip()
+        seg_ant = str(reg["Seguradora"]).strip()
         st.session_state.ren_idx_carregado = idx_sel
-        st.session_state.ren_seguradora = str(reg["Seguradora"])
+        st.session_state.ren_seguradora = seg_ant
+        if "ren_seguradora_auto_sel" in st.session_state:
+            st.session_state.ren_seguradora_auto_sel = seg_ant if seg_ant else None
         st.session_state.ren_corretor = corr_ant if corr_ant in OPCOES_CORRETOR else "CCS SEG"
         st.session_state.ren_emissao = fim_anterior
         st.session_state.ren_mes_prod = MESES_PT[fim_anterior.month]
@@ -251,9 +325,9 @@ def preencher_campos_renovacao_por_idx(idx_sel):
         st.session_state.ren_pct = float(reg["Percentual de Comissão (%)"])
 
 def adicionar_apolice_callback():
-    nome = st.session_state.input_cliente.strip()
-    seg = st.session_state.input_seguradora.strip()
-    corr = st.session_state.input_corretor.strip()
+    nome = str(st.session_state.get("input_cliente", "") or "").strip()
+    seg = str(st.session_state.get("input_seguradora", "") or "").strip()
+    corr = str(st.session_state.get("input_corretor", "") or "").strip()
     tipo_doc = st.session_state.input_tipo_doc
 
     if not nome or not seg or not corr:
@@ -292,6 +366,10 @@ def adicionar_apolice_callback():
     hoje = date.today()
     st.session_state.input_cliente = ""
     st.session_state.input_seguradora = ""
+    if "input_cliente_auto_sel" in st.session_state:
+        st.session_state.input_cliente_auto_sel = None if SUPORTA_NEW_OPTIONS else "-- Selecionar dos cadastrados --"
+    if "input_seguradora_auto_sel" in st.session_state:
+        st.session_state.input_seguradora_auto_sel = None if SUPORTA_NEW_OPTIONS else "-- Selecionar dos cadastrados --"
     st.session_state.input_corretor = "CCS SEG"
     st.session_state.input_premio = 0.0
     st.session_state.input_pct = 0.0
@@ -300,8 +378,6 @@ def adicionar_apolice_callback():
     st.session_state.input_ano_prod = int(hoje.year)
     st.session_state.input_inicio_vig = hoje
     st.session_state.input_fim_vig = somar_um_ano(hoje)
-    if "input_cliente_endosso_sel" in st.session_state:
-        st.session_state.input_cliente_endosso_sel = "-- Digitar manualmente --"
 
     st.session_state.msg_erro_cadastro = ""
     st.session_state.msg_sucesso_cadastro = f"{tipo_doc} de **{nome}** salvo permanentemente!"
@@ -314,8 +390,8 @@ def registrar_renovacao_callback():
         st.session_state.msg_sucesso_renovacao = ""
         return
 
-    seg = st.session_state.ren_seguradora.strip()
-    corr = st.session_state.ren_corretor.strip()
+    seg = str(st.session_state.get("ren_seguradora", "") or "").strip()
+    corr = str(st.session_state.get("ren_corretor", "") or "").strip()
     if not seg or not corr:
         st.session_state.msg_erro_renovacao = "Preencha Seguradora e Corretor Responsável."
         st.session_state.msg_sucesso_renovacao = ""
@@ -644,6 +720,9 @@ with aba_cadastro:
     if st.session_state.msg_sucesso_cadastro:
         st.success(st.session_state.msg_sucesso_cadastro)
 
+    clientes_cadastrados_lista = obter_lista_clientes_cadastrados()
+    seguradoras_cadastradas_lista = obter_lista_seguradoras_cadastradas()
+
     with st.container(border=True):
         st.radio(
             "Tipo de Documento *",
@@ -652,21 +731,23 @@ with aba_cadastro:
             key="input_tipo_doc"
         )
 
-        if st.session_state.input_tipo_doc == "Endosso" and not st.session_state.carteira_df.empty:
-            clientes_existentes = ["-- Digitar manualmente --"] + sorted(
-                st.session_state.carteira_df["Nome do Cliente"].dropna().unique().tolist()
-            )
-            st.selectbox(
-                "🔎 Puxar dados de segurado já cadastrado (opcional):",
-                options=clientes_existentes,
-                key="input_cliente_endosso_sel",
-                on_change=preencher_endosso_cliente_existente
-            )
-
         c1, c2, c3 = st.columns(3)
         with c1:
-            st.text_input("Nome do Cliente *", placeholder="Ex: Empresa ABC Ltda", key="input_cliente")
-            st.text_input("Seguradora *", placeholder="Ex: Porto Seguro", key="input_seguradora")
+            campo_autocomplete_cadastro(
+                label="Nome do Cliente * (digite para buscar ou cadastrar novo)",
+                opcoes=clientes_cadastrados_lista,
+                key_texto="input_cliente",
+                key_sel="input_cliente_auto_sel",
+                placeholder="Ex: Empresa ABC Ltda",
+                on_select_callback=preencher_dados_se_cliente_existente
+            )
+            campo_autocomplete_cadastro(
+                label="Seguradora * (digite para buscar ou cadastrar nova)",
+                opcoes=seguradoras_cadastradas_lista,
+                key_texto="input_seguradora",
+                key_sel="input_seguradora_auto_sel",
+                placeholder="Ex: Porto Seguro"
+            )
             st.selectbox("Corretor Responsável *", options=OPCOES_CORRETOR, key="input_corretor")
 
         with c2:
@@ -798,7 +879,7 @@ with aba_cadastro:
     if df_atual_base.empty:
         st.info("Nenhum registro cadastrado ainda. Preencha o formulário acima ou importe uma planilha.")
     else:
-        st.caption("Pesquise pelo nome ou escolha uma letra inicial para exibir os segurados e editar o histórico deles.")
+        st.caption("Selecione ou digite o nome do segurado para autocompletar, ou escolha uma letra inicial.")
 
         todos_clientes_base = sorted(
             df_atual_base["Nome do Cliente"].dropna().unique(),
@@ -809,9 +890,10 @@ with aba_cadastro:
 
         col_ed_busca, col_ed_letra = st.columns([3, 2])
         with col_ed_busca:
-            busca_edicao = st.text_input(
-                "🔎 Buscar segurado para editar:",
-                placeholder="Digite o nome do segurado...",
+            busca_edicao = st.selectbox(
+                "🔎 Buscar segurado para editar (digite para filtrar):",
+                options=[""] + todos_clientes_base,
+                format_func=lambda x: "Selecione ou digite o nome do segurado..." if x == "" else x,
                 key="busca_edicao_cliente"
             )
         with col_ed_letra:
@@ -827,7 +909,7 @@ with aba_cadastro:
         if not filtro_ativo:
             st.info(
                 f"🔒 **{len(todos_clientes_base)}** segurado(s) cadastrado(s) ({len(df_atual_base)} registro(s) no total). "
-                "Digite um nome na busca manual ou selecione uma letra inicial para exibir os clientes."
+                "Digite/selecione um nome na busca acima ou escolha uma letra inicial para exibir os clientes."
             )
         else:
             clientes_ordenados = todos_clientes_base
@@ -920,7 +1002,7 @@ with aba_cadastro:
 # ==========================================
 with aba_renovacoes:
     st.subheader("🔄 Registrar Renovação de Segurado")
-    st.caption("Pesquise o segurado pelo nome para puxar os dados da apólice anterior e registrar o novo ciclo de renovação.")
+    st.caption("Digite o nome do segurado para autocompletar, puxar os dados da apólice anterior e registrar o novo ciclo.")
 
     if st.session_state.msg_erro_renovacao:
         st.error(st.session_state.msg_erro_renovacao)
@@ -933,18 +1015,23 @@ with aba_renovacoes:
     if df_base_ren.empty:
         st.info("📭 Nenhuma apólice cadastrada na carteira ainda. Cadastre primeiro na aba **➕ Lançar / Gerenciar Dados**.")
     else:
-        busca_ren_nome = st.text_input(
-            "🔎 Buscar segurado pelo nome:",
-            placeholder="Digite o nome ou parte do nome do segurado...",
+        clientes_ren_lista = sorted(
+            df_base_ren["Nome do Cliente"].dropna().unique(),
+            key=normalizar_texto_ordenacao
+        )
+        busca_ren_nome = st.selectbox(
+            "🔎 Buscar segurado pelo nome (digite para filtrar):",
+            options=[""] + clientes_ren_lista,
+            format_func=lambda x: "Digite ou selecione o nome do segurado..." if x == "" else x,
             key="busca_ren_nome"
         )
 
-        if not busca_ren_nome.strip():
+        if not str(busca_ren_nome).strip():
             st.session_state.ren_idx_carregado = None
-            st.info("Digite o nome do segurado acima para carregar a apólice base e registrar a renovação.")
+            st.info("Selecione ou digite o nome do segurado acima para carregar a apólice base e registrar a renovação.")
         else:
             df_correspondentes = df_base_ren[
-                df_base_ren["Nome do Cliente"].str.contains(busca_ren_nome.strip(), case=False, na=False)
+                df_base_ren["Nome do Cliente"].str.contains(str(busca_ren_nome).strip(), case=False, na=False)
             ].copy()
 
             if df_correspondentes.empty:
@@ -1014,7 +1101,13 @@ with aba_renovacoes:
                     rc1, rc2, rc3 = st.columns(3)
                     with rc1:
                         st.text_input("Segurado", value=str(reg_anterior["Nome do Cliente"]), disabled=True)
-                        st.text_input("Seguradora (Renovação) *", key="ren_seguradora")
+                        campo_autocomplete_cadastro(
+                            label="Seguradora (Renovação) *",
+                            opcoes=obter_lista_seguradoras_cadastradas(),
+                            key_texto="ren_seguradora",
+                            key_sel="ren_seguradora_auto_sel",
+                            placeholder="Digite ou selecione a seguradora"
+                        )
                         st.selectbox("Corretor Responsável *", options=OPCOES_CORRETOR, key="ren_corretor")
 
                     with rc2:
@@ -1111,11 +1204,17 @@ with aba_mes_emissao:
         )
         df_mais_recente["Mes_Emissao_Num"] = df_mais_recente["Data de Emissão"].dt.month
 
+        clientes_agenda_lista = sorted(
+            df_mais_recente["Nome do Cliente"].dropna().unique(),
+            key=normalizar_texto_ordenacao
+        )
+
         col_f1, col_f2 = st.columns([3, 2])
         with col_f1:
-            busca_agenda = st.text_input(
-                "🔎 Buscar segurado na agenda:",
-                placeholder="Digite o nome do segurado...",
+            busca_agenda = st.selectbox(
+                "🔎 Buscar segurado na agenda (digite para filtrar):",
+                options=[""] + clientes_agenda_lista,
+                format_func=lambda x: "Todos os segurados (ou digite para filtrar)..." if x == "" else x,
                 key="busca_agenda_mes"
             )
         with col_f2:
@@ -1126,9 +1225,9 @@ with aba_mes_emissao:
                 key="filtro_mes_agenda"
             )
 
-        if busca_agenda.strip():
+        if str(busca_agenda).strip():
             df_mais_recente = df_mais_recente[
-                df_mais_recente["Nome do Cliente"].str.contains(busca_agenda.strip(), case=False, na=False)
+                df_mais_recente["Nome do Cliente"].str.contains(str(busca_agenda).strip(), case=False, na=False)
             ]
 
         meses_a_exibir = list(range(1, 13)) if mes_filtro_agenda == 0 else [mes_filtro_agenda]
@@ -1689,11 +1788,17 @@ with aba_dashboard:
             )
             opcoes_corretor_dash = ["Todos"] + corretores_base_tabela
 
+            clientes_tabela_opcoes = sorted(
+                df_tabela["Nome do Cliente"].dropna().unique(),
+                key=normalizar_texto_ordenacao
+            )
+
             col_db_busca, col_db_corr, col_db_letra = st.columns([2.5, 1.8, 1.7])
             with col_db_busca:
-                busca_cliente = st.text_input(
-                    "🔎 Buscar cliente pelo nome:",
-                    placeholder="Digite o nome do segurado...",
+                busca_cliente = st.selectbox(
+                    "🔎 Buscar cliente pelo nome (digite para filtrar):",
+                    options=[""] + clientes_tabela_opcoes,
+                    format_func=lambda x: "Selecione ou digite o nome do segurado..." if x == "" else x,
                     key="busca_cliente_dash"
                 )
             with col_db_corr:
@@ -1725,7 +1830,7 @@ with aba_dashboard:
                 )
 
             filtro_dash_ativo = (
-                bool(busca_cliente.strip())
+                bool(str(busca_cliente).strip())
                 or (letra_dash != "Todas")
                 or (corretor_dash_sel != "Todos")
             )
@@ -1733,15 +1838,15 @@ with aba_dashboard:
             if not filtro_dash_ativo:
                 st.info(
                     f"🔒 **{len(todos_clientes_dash)}** segurado(s) único(s) ({len(df_tabela_corr)} registro(s) no total). "
-                    "Digite o nome do segurado, selecione um corretor responsável ou escolha uma letra inicial para exibir os detalhes."
+                    "Digite/selecione o nome do segurado, selecione um corretor responsável ou escolha uma letra inicial para exibir os detalhes."
                 )
             else:
                 clientes_dash_ord = todos_clientes_dash
                 if letra_dash != "Todas":
                     clientes_dash_ord = [c for c in clientes_dash_ord if obter_letra_inicial(c) == letra_dash]
-                if busca_cliente.strip():
+                if str(busca_cliente).strip():
                     clientes_dash_ord = [
-                        c for c in clientes_dash_ord if busca_cliente.strip().lower() in c.lower()
+                        c for c in clientes_dash_ord if str(busca_cliente).strip().lower() in c.lower()
                     ]
 
                 if not clientes_dash_ord:
