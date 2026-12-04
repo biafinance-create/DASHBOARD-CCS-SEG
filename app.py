@@ -9,6 +9,7 @@ import io
 import os
 import hashlib
 import unicodedata
+import streamlit.components.v1 as components
 
 # ==========================================
 # CONFIGURAÇÃO DA PÁGINA
@@ -355,9 +356,22 @@ def marcar_acao_alerta_callback(chave_sel, row_idx):
 
     df_base = padronizar_colunas_df(st.session_state.carteira_df)
     if row_idx in df_base.index:
-        df_base.loc[row_idx, "Status_Acao_Renovacao"] = escolha_label
-        st.session_state.carteira_df = df_base
-        salvar_dados_persistentes(st.session_state.carteira_df)
+        if escolha_label == "Renovar":
+            df_base.loc[row_idx, "Status_Acao_Renovacao"] = "Renovado"
+            st.session_state.carteira_df = df_base
+            salvar_dados_persistentes(st.session_state.carteira_df)
+
+            nome_cli = str(df_base.loc[row_idx, "Nome do Cliente"]).strip()
+            st.session_state.busca_ren_nome = nome_cli
+            st.session_state.ren_cliente_escolhido_radio = nome_cli
+            preencher_campos_renovacao_por_idx(row_idx)
+            st.session_state.ir_para_aba_renovacoes = True
+            st.session_state.msg_erro_renovacao = ""
+            st.session_state.msg_sucesso_renovacao = f"Apólice de **{nome_cli}** carregada para renovação!"
+        elif escolha_label == "Não Renovar":
+            df_base.loc[row_idx, "Status_Acao_Renovacao"] = "Não Renovado"
+            st.session_state.carteira_df = df_base
+            salvar_dados_persistentes(st.session_state.carteira_df)
 
 # Inicialização e migração segura do session_state
 hoje_init = date.today()
@@ -368,6 +382,9 @@ else:
 
 if "seguradora_clicada_dash" not in st.session_state:
     st.session_state.seguradora_clicada_dash = None
+
+if "ir_para_aba_renovacoes" not in st.session_state:
+    st.session_state.ir_para_aba_renovacoes = False
 
 if "input_tipo_doc" not in st.session_state:
     st.session_state.input_tipo_doc = "Apólice"
@@ -592,6 +609,24 @@ aba_dashboard, aba_cadastro, aba_renovacoes, aba_mes_emissao = st.tabs([
     "🔄 Renovações",
     "📅 Agenda por Mês"
 ])
+
+if st.session_state.get("ir_para_aba_renovacoes", False):
+    st.session_state.ir_para_aba_renovacoes = False
+    components.html(
+        """
+        <script>
+        (function() {
+            const doc = window.parent.document;
+            const tabs = doc.querySelectorAll('button[data-baseweb="tab"]');
+            if (tabs && tabs.length >= 3) {
+                tabs[2].click();
+            }
+        })();
+        </script>
+        """,
+        height=0,
+        width=0
+    )
 
 # ==========================================
 # ABA 2: LANÇAR / GERENCIAR DADOS
@@ -1284,7 +1319,7 @@ with aba_dashboard:
                     chave_sel_al = f"alerta_sel_{row_idx}"
                     ca6.selectbox(
                         "Status da renovação",
-                        options=["-- Selecione --", "Renovado", "Não Renovado"],
+                        options=["-- Selecione --", "Renovar", "Não Renovar"],
                         key=chave_sel_al,
                         on_change=marcar_acao_alerta_callback,
                         args=(chave_sel_al, row_idx),
