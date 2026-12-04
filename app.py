@@ -26,6 +26,9 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
+OPCOES_CORRETOR = ["CCS SEG", "MARCO"]
+PCT_COMISSAO_MARCO = 0.40
+
 COLUNAS_PADRAO = [
     "Nome do Cliente",
     "Tipo de Documento",
@@ -60,6 +63,17 @@ ARQUIVO_DADOS = "dados_carteira.csv"
 GITHUB_REPO = "biafinance-create/DASHBOARD-CCS-SEG"
 
 # ==========================================
+# FUNÇÕES DE COMISSÃO
+# ==========================================
+def calcular_comissao_total(premio: float, pct: float) -> float:
+    return round(float(premio) * (float(pct) / 100.0), 2)
+
+def calcular_comissao_corretor(corretor: str, comissao_total: float) -> float:
+    if str(corretor).strip().upper() == "MARCO":
+        return round(float(comissao_total) * PCT_COMISSAO_MARCO, 2)
+    return round(float(comissao_total), 2)
+
+# ==========================================
 # CAMADA DE PERSISTÊNCIA (GITHUB + LOCAL)
 # ==========================================
 def padronizar_colunas_df(df: pd.DataFrame) -> pd.DataFrame:
@@ -72,6 +86,8 @@ def padronizar_colunas_df(df: pd.DataFrame) -> pd.DataFrame:
                 df[col] = "Apólice"
             elif col == "Tipo de Negócio":
                 df[col] = "Seguro Novo"
+            elif col == "Corretor Responsável":
+                df[col] = "CCS SEG"
             elif col == "Status_Acao_Renovacao":
                 df[col] = "Pendente"
             else:
@@ -80,6 +96,8 @@ def padronizar_colunas_df(df: pd.DataFrame) -> pd.DataFrame:
     df["Nome do Cliente"] = df["Nome do Cliente"].fillna("").astype(str).str.strip()
     df["Tipo de Documento"] = df["Tipo de Documento"].fillna("Apólice")
     df["Tipo de Negócio"] = df["Tipo de Negócio"].fillna("Seguro Novo")
+    df["Corretor Responsável"] = df["Corretor Responsável"].fillna("CCS SEG").astype(str).str.strip()
+    df.loc[df["Corretor Responsável"] == "", "Corretor Responsável"] = "CCS SEG"
     df["Status_Acao_Renovacao"] = df["Status_Acao_Renovacao"].fillna("Pendente").astype(str).str.strip()
     df.loc[df["Status_Acao_Renovacao"] == "", "Status_Acao_Renovacao"] = "Pendente"
     for col_dt in ["Data de Emissão", "Início de Vigência", "Fim de Vigência"]:
@@ -191,7 +209,8 @@ def preencher_endosso_cliente_existente():
         reg = df_cli.iloc[0]
         st.session_state.input_cliente = str(reg["Nome do Cliente"])
         st.session_state.input_seguradora = str(reg["Seguradora"])
-        st.session_state.input_corretor = str(reg["Corretor Responsável"])
+        corr_val = str(reg["Corretor Responsável"]).strip()
+        st.session_state.input_corretor = corr_val if corr_val in OPCOES_CORRETOR else "CCS SEG"
         st.session_state.input_pct = float(reg["Percentual de Comissão (%)"])
         if pd.notna(reg["Fim de Vigência"]):
             st.session_state.input_fim_vig = pd.to_datetime(reg["Fim de Vigência"]).date()
@@ -213,9 +232,10 @@ def preencher_campos_renovacao_por_idx(idx_sel):
     if idx_sel is not None and idx_sel in df_base.index:
         reg = df_base.loc[idx_sel]
         fim_anterior = pd.to_datetime(reg["Fim de Vigência"]).date() if pd.notna(reg["Fim de Vigência"]) else date.today()
+        corr_ant = str(reg["Corretor Responsável"]).strip()
         st.session_state.ren_idx_carregado = idx_sel
         st.session_state.ren_seguradora = str(reg["Seguradora"])
-        st.session_state.ren_corretor = str(reg["Corretor Responsável"])
+        st.session_state.ren_corretor = corr_ant if corr_ant in OPCOES_CORRETOR else "CCS SEG"
         st.session_state.ren_emissao = fim_anterior
         st.session_state.ren_mes_prod = MESES_PT[fim_anterior.month]
         st.session_state.ren_ano_prod = int(fim_anterior.year)
@@ -237,7 +257,7 @@ def adicionar_apolice_callback():
 
     premio = float(st.session_state.input_premio)
     pct = float(st.session_state.input_pct)
-    comissao = round(premio * (pct / 100.0), 2)
+    comissao = calcular_comissao_total(premio, pct)
     tipo_negocio = "Endosso" if tipo_doc == "Endosso" else "Seguro Novo"
 
     novo_registro = pd.DataFrame([{
@@ -266,7 +286,7 @@ def adicionar_apolice_callback():
     hoje = date.today()
     st.session_state.input_cliente = ""
     st.session_state.input_seguradora = ""
-    st.session_state.input_corretor = ""
+    st.session_state.input_corretor = "CCS SEG"
     st.session_state.input_premio = 0.0
     st.session_state.input_pct = 0.0
     st.session_state.input_emissao = hoje
@@ -298,7 +318,7 @@ def registrar_renovacao_callback():
     nome_cliente = str(df_base.loc[idx_sel, "Nome do Cliente"]).strip()
     premio = float(st.session_state.ren_premio)
     pct = float(st.session_state.ren_pct)
-    comissao = round(premio * (pct / 100.0), 2)
+    comissao = calcular_comissao_total(premio, pct)
 
     df_base.loc[idx_sel, "Status_Acao_Renovacao"] = "Renovado"
 
@@ -352,8 +372,8 @@ if "input_cliente" not in st.session_state:
     st.session_state.input_cliente = ""
 if "input_seguradora" not in st.session_state:
     st.session_state.input_seguradora = ""
-if "input_corretor" not in st.session_state:
-    st.session_state.input_corretor = ""
+if "input_corretor" not in st.session_state or st.session_state.input_corretor not in OPCOES_CORRETOR:
+    st.session_state.input_corretor = "CCS SEG"
 if "input_emissao" not in st.session_state:
     st.session_state.input_emissao = hoje_init
 if "input_mes_prod" not in st.session_state:
@@ -377,8 +397,8 @@ if "ren_idx_carregado" not in st.session_state:
     st.session_state.ren_idx_carregado = None
 if "ren_seguradora" not in st.session_state:
     st.session_state.ren_seguradora = ""
-if "ren_corretor" not in st.session_state:
-    st.session_state.ren_corretor = ""
+if "ren_corretor" not in st.session_state or st.session_state.ren_corretor not in OPCOES_CORRETOR:
+    st.session_state.ren_corretor = "CCS SEG"
 if "ren_emissao" not in st.session_state:
     st.session_state.ren_emissao = hoje_init
 if "ren_mes_prod" not in st.session_state:
@@ -438,6 +458,11 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
     com_calc = (df["Prêmio Líquido"] * (df["Percentual de Comissão (%)"] / 100.0)).round(2)
     com_existente = pd.to_numeric(df["Valor da Comissão a Receber"], errors="coerce")
     df["Valor da Comissão a Receber"] = com_existente.fillna(com_calc)
+
+    df["Comissao_Corretor"] = df.apply(
+        lambda r: calcular_comissao_corretor(r["Corretor Responsável"], r["Valor da Comissão a Receber"]),
+        axis=1
+    )
 
     df["Dias_Para_Vencer"] = (df["Fim de Vigência"] - hoje).dt.days
 
@@ -599,7 +624,7 @@ with aba_cadastro:
         with c1:
             st.text_input("Nome do Cliente *", placeholder="Ex: Empresa ABC Ltda", key="input_cliente")
             st.text_input("Seguradora *", placeholder="Ex: Porto Seguro", key="input_seguradora")
-            st.text_input("Corretor Responsável *", placeholder="Ex: Beatriz", key="input_corretor")
+            st.selectbox("Corretor Responsável *", options=OPCOES_CORRETOR, key="input_corretor")
 
         with c2:
             st.date_input(
@@ -629,8 +654,15 @@ with aba_cadastro:
             )
             st.number_input("Prêmio Líquido (R$) *", step=100.0, format="%.2f", key="input_premio", help="Para endosso de restituição/cancelamento, pode lançar valor negativo.")
             st.number_input("Percentual de Comissão (%) *", min_value=0.0, max_value=100.0, step=0.5, format="%.2f", key="input_pct")
-            comissao_calculada = round(st.session_state.input_premio * (st.session_state.input_pct / 100.0), 2)
-            st.markdown(f"Comissão calculada automaticamente: **{format_brl(comissao_calculada)}**")
+            comissao_calculada = calcular_comissao_total(st.session_state.input_premio, st.session_state.input_pct)
+            comissao_corr_cad = calcular_comissao_corretor(st.session_state.input_corretor, comissao_calculada)
+            if st.session_state.input_corretor == "MARCO":
+                st.markdown(
+                    f"Comissão total: **{format_brl(comissao_calculada)}**  |  "
+                    f"Comissão MARCO (40%): **{format_brl(comissao_corr_cad)}**"
+                )
+            else:
+                st.markdown(f"Comissão calculada automaticamente: **{format_brl(comissao_calculada)}**")
 
         texto_botao = "✅ Adicionar Apólice à Carteira" if st.session_state.input_tipo_doc == "Apólice" else "✅ Adicionar Endosso à Carteira"
         st.button(texto_botao, type="primary", on_click=adicionar_apolice_callback)
@@ -658,6 +690,8 @@ with aba_cadastro:
                                 df_imp[col] = "Apólice"
                             elif col == "Tipo de Negócio":
                                 df_imp[col] = "Seguro Novo"
+                            elif col == "Corretor Responsável":
+                                df_imp[col] = "CCS SEG"
                             elif col == "Status_Acao_Renovacao":
                                 df_imp[col] = "Pendente"
                             else:
@@ -667,6 +701,8 @@ with aba_cadastro:
                     df_imp["Nome do Cliente"] = df_imp["Nome do Cliente"].fillna("").astype(str).str.strip()
                     df_imp["Tipo de Documento"] = df_imp["Tipo de Documento"].fillna("Apólice")
                     df_imp["Tipo de Negócio"] = df_imp["Tipo de Negócio"].fillna("Seguro Novo")
+                    df_imp["Corretor Responsável"] = df_imp["Corretor Responsável"].fillna("CCS SEG").astype(str).str.strip()
+                    df_imp.loc[df_imp["Corretor Responsável"] == "", "Corretor Responsável"] = "CCS SEG"
                     df_imp["Status_Acao_Renovacao"] = df_imp["Status_Acao_Renovacao"].fillna("Pendente")
                     df_imp["Data de Emissão"] = pd.to_datetime(df_imp["Data de Emissão"], dayfirst=True, errors="coerce")
                     df_imp["Início de Vigência"] = pd.to_datetime(df_imp["Início de Vigência"], dayfirst=True, errors="coerce")
@@ -785,6 +821,12 @@ with aba_cadastro:
                             key=f"nome_cli_edit_{chave_cli}"
                         )
 
+                        opcoes_corr_editor = sorted(
+                            set(OPCOES_CORRETOR).union(
+                                {str(x).strip() for x in df_cli["Corretor Responsável"].dropna() if str(x).strip()}
+                            )
+                        )
+
                         df_cli_sem_nome = df_cli.drop(columns=["Nome do Cliente"]).reset_index(drop=True)
                         df_cli_editado = st.data_editor(
                             df_cli_sem_nome,
@@ -798,6 +840,7 @@ with aba_cadastro:
                                 "Ano de Produção": st.column_config.NumberColumn("Ano de Produção", format="%d"),
                                 "Início de Vigência": st.column_config.DateColumn("Início de Vigência", format="DD/MM/YYYY"),
                                 "Fim de Vigência": st.column_config.DateColumn("Fim de Vigência", format="DD/MM/YYYY"),
+                                "Corretor Responsável": st.column_config.SelectboxColumn("Corretor Responsável", options=opcoes_corr_editor),
                                 "Prêmio Líquido": st.column_config.NumberColumn("Prêmio Líquido (R$)", format="R$ %.2f"),
                                 "Percentual de Comissão (%)": st.column_config.NumberColumn("Comissão (%)", format="%.2f%%"),
                                 "Valor da Comissão a Receber": st.column_config.NumberColumn("Comissão a Receber (R$)", format="R$ %.2f"),
@@ -927,7 +970,7 @@ with aba_renovacoes:
                     with rc1:
                         st.text_input("Segurado", value=str(reg_anterior["Nome do Cliente"]), disabled=True)
                         st.text_input("Seguradora (Renovação) *", key="ren_seguradora")
-                        st.text_input("Corretor Responsável *", key="ren_corretor")
+                        st.selectbox("Corretor Responsável *", options=OPCOES_CORRETOR, key="ren_corretor")
 
                     with rc2:
                         st.date_input(
@@ -958,8 +1001,15 @@ with aba_renovacoes:
                         st.number_input("Novo Prêmio Líquido (R$) *", min_value=0.0, step=100.0, format="%.2f", key="ren_premio")
                         st.number_input("Novo Percentual de Comissão (%) *", min_value=0.0, max_value=100.0, step=0.5, format="%.2f", key="ren_pct")
 
-                        nova_comissao_calc = round(st.session_state.ren_premio * (st.session_state.ren_pct / 100.0), 2)
-                        st.markdown(f"Nova Comissão calculada: **{format_brl(nova_comissao_calc)}**")
+                        nova_comissao_calc = calcular_comissao_total(st.session_state.ren_premio, st.session_state.ren_pct)
+                        nova_comissao_corr = calcular_comissao_corretor(st.session_state.ren_corretor, nova_comissao_calc)
+                        if st.session_state.ren_corretor == "MARCO":
+                            st.markdown(
+                                f"Nova Comissão total: **{format_brl(nova_comissao_calc)}**  |  "
+                                f"Comissão MARCO (40%): **{format_brl(nova_comissao_corr)}**"
+                            )
+                        else:
+                            st.markdown(f"Nova Comissão calculada: **{format_brl(nova_comissao_calc)}**")
 
                     diff_p_prev = st.session_state.ren_premio - premio_ant_ren
                     var_p_prev = (diff_p_prev / premio_ant_ren * 100) if premio_ant_ren > 0 else 0.0
@@ -969,7 +1019,7 @@ with aba_renovacoes:
                     st.info(
                         f"📊 **Prévia da Renovação vs. Apólice Anterior:** "
                         f"Prêmio: **{format_brl(diff_p_prev)}** ({var_p_prev:+.1f}%)  |  "
-                        f"Comissão: **{format_brl(diff_c_prev)}** ({var_c_prev:+.1f}%)"
+                        f"Comissão Total: **{format_brl(diff_c_prev)}** ({var_c_prev:+.1f}%)"
                     )
 
                     st.button("🔄 Confirmar e Salvar Renovação", type="primary", on_click=registrar_renovacao_callback)
@@ -1171,11 +1221,18 @@ with aba_dashboard:
 
             premio_ma_d = float(pd.to_numeric(df_recorte_ma["Prêmio Líquido"], errors="coerce").fillna(0.0).sum())
             comissao_ma_d = float(pd.to_numeric(df_recorte_ma["Valor da Comissão a Receber"], errors="coerce").fillna(0.0).sum())
+            comissao_marco_ma_d = float(
+                pd.to_numeric(
+                    df_recorte_ma[df_recorte_ma["Corretor Responsável"].astype(str).str.strip().str.upper() == "MARCO"]["Comissao_Corretor"],
+                    errors="coerce"
+                ).fillna(0.0).sum()
+            )
 
-            rm1, rm2, rm3 = st.columns(3)
+            rm1, rm2, rm3, rm4 = st.columns(4)
             rm1.metric("Prêmio Líquido (Período)", format_brl(premio_ma_d))
             rm2.metric("Comissão a Receber (Período)", format_brl(comissao_ma_d))
-            rm3.metric("Registros (Período)", f"{len(df_recorte_ma)}")
+            rm3.metric("Comissão MARCO — 40% (Período)", format_brl(comissao_marco_ma_d))
+            rm4.metric("Registros (Período)", f"{len(df_recorte_ma)}")
 
         st.markdown("---")
 
@@ -1530,7 +1587,7 @@ with aba_dashboard:
                         "Status_Renovacao", "Tipo de Documento", "Tipo de Negócio", "Data de Emissão",
                         "Mês de Produção", "Ano de Produção", "Início de Vigência", "Fim de Vigência",
                         "Seguradora", "Corretor Responsável", "Prêmio Líquido",
-                        "Percentual de Comissão (%)", "Valor da Comissão a Receber"
+                        "Percentual de Comissão (%)", "Valor da Comissão a Receber", "Comissao_Corretor"
                     ]
 
                     for cli_nome in clientes_dash_ord:
@@ -1556,6 +1613,13 @@ with aba_dashboard:
                             df_disp_cli["Prêmio Líquido"] = df_disp_cli["Prêmio Líquido"].apply(format_brl)
                             df_disp_cli["Percentual de Comissão (%)"] = df_disp_cli["Percentual de Comissão (%)"].apply(lambda x: f"{x:.2f}%")
                             df_disp_cli["Valor da Comissão a Receber"] = df_disp_cli["Valor da Comissão a Receber"].apply(format_brl)
-                            df_disp_cli.rename(columns={"Status_Renovacao": "Status"}, inplace=True)
+                            df_disp_cli["Comissao_Corretor"] = df_disp_cli["Comissao_Corretor"].apply(format_brl)
+                            df_disp_cli.rename(
+                                columns={
+                                    "Status_Renovacao": "Status",
+                                    "Comissao_Corretor": "Comissão Corretor (R$)"
+                                },
+                                inplace=True
+                            )
 
                             st.dataframe(df_disp_cli, use_container_width=True, hide_index=True)
