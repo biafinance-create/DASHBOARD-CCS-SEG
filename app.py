@@ -9,6 +9,7 @@ import io
 import os
 import hashlib
 import unicodedata
+import streamlit.components.v1 as components
 
 # ==========================================
 # CONFIGURAÇÃO DA PÁGINA
@@ -27,6 +28,7 @@ st.set_page_config(
 )
 
 OPCOES_CORRETOR = ["CCS SEG", "MARCO"]
+PCT_DESCONTO_BASE_MARCO = 0.1120
 PCT_COMISSAO_MARCO = 0.40
 
 COLUNAS_PADRAO = [
@@ -68,9 +70,13 @@ GITHUB_REPO = "biafinance-create/DASHBOARD-CCS-SEG"
 def calcular_comissao_total(premio: float, pct: float) -> float:
     return round(float(premio) * (float(pct) / 100.0), 2)
 
+def calcular_base_liquida_marco(comissao_total: float) -> float:
+    return round(float(comissao_total) * (1.0 - PCT_DESCONTO_BASE_MARCO), 2)
+
 def calcular_comissao_corretor(corretor: str, comissao_total: float) -> float:
     if str(corretor).strip().upper() == "MARCO":
-        return round(float(comissao_total) * PCT_COMISSAO_MARCO, 2)
+        base_liquida = calcular_base_liquida_marco(comissao_total)
+        return round(base_liquida * PCT_COMISSAO_MARCO, 2)
     return round(float(comissao_total), 2)
 
 # ==========================================
@@ -355,9 +361,22 @@ def marcar_acao_alerta_callback(chave_sel, row_idx):
 
     df_base = padronizar_colunas_df(st.session_state.carteira_df)
     if row_idx in df_base.index:
-        df_base.loc[row_idx, "Status_Acao_Renovacao"] = escolha_label
-        st.session_state.carteira_df = df_base
-        salvar_dados_persistentes(st.session_state.carteira_df)
+        if escolha_label == "Renovar":
+            df_base.loc[row_idx, "Status_Acao_Renovacao"] = "Renovado"
+            st.session_state.carteira_df = df_base
+            salvar_dados_persistentes(st.session_state.carteira_df)
+
+            nome_cli = str(df_base.loc[row_idx, "Nome do Cliente"]).strip()
+            st.session_state.busca_ren_nome = nome_cli
+            st.session_state.ren_cliente_escolhido_radio = nome_cli
+            preencher_campos_renovacao_por_idx(row_idx)
+            st.session_state.ir_para_aba_renovacoes = True
+            st.session_state.msg_erro_renovacao = ""
+            st.session_state.msg_sucesso_renovacao = f"Apólice de **{nome_cli}** carregada para renovação!"
+        elif escolha_label == "Não Renovar":
+            df_base.loc[row_idx, "Status_Acao_Renovacao"] = "Não Renovado"
+            st.session_state.carteira_df = df_base
+            salvar_dados_persistentes(st.session_state.carteira_df)
 
 # Inicialização e migração segura do session_state
 hoje_init = date.today()
@@ -368,6 +387,9 @@ else:
 
 if "seguradora_clicada_dash" not in st.session_state:
     st.session_state.seguradora_clicada_dash = None
+
+if "ir_para_aba_renovacoes" not in st.session_state:
+    st.session_state.ir_para_aba_renovacoes = False
 
 if "input_tipo_doc" not in st.session_state:
     st.session_state.input_tipo_doc = "Apólice"
@@ -593,6 +615,24 @@ aba_dashboard, aba_cadastro, aba_renovacoes, aba_mes_emissao = st.tabs([
     "📅 Agenda por Mês"
 ])
 
+if st.session_state.get("ir_para_aba_renovacoes", False):
+    st.session_state.ir_para_aba_renovacoes = False
+    components.html(
+        """
+        <script>
+        (function() {
+            const doc = window.parent.document;
+            const tabs = doc.querySelectorAll('button[data-baseweb="tab"]');
+            if (tabs && tabs.length >= 3) {
+                tabs[2].click();
+            }
+        })();
+        </script>
+        """,
+        height=0,
+        width=0
+    )
+
 # ==========================================
 # ABA 2: LANÇAR / GERENCIAR DADOS
 # ==========================================
@@ -660,8 +700,10 @@ with aba_cadastro:
             comissao_calculada = calcular_comissao_total(st.session_state.input_premio, st.session_state.input_pct)
             comissao_corr_cad = calcular_comissao_corretor(st.session_state.input_corretor, comissao_calculada)
             if st.session_state.input_corretor == "MARCO":
+                base_liq_cad = calcular_base_liquida_marco(comissao_calculada)
                 st.markdown(
                     f"Comissão total: **{format_brl(comissao_calculada)}**  |  "
+                    f"Base (-11,20%): **{format_brl(base_liq_cad)}**  |  "
                     f"Comissão MARCO (40%): **{format_brl(comissao_corr_cad)}**"
                 )
             else:
@@ -1007,8 +1049,10 @@ with aba_renovacoes:
                         nova_comissao_calc = calcular_comissao_total(st.session_state.ren_premio, st.session_state.ren_pct)
                         nova_comissao_corr = calcular_comissao_corretor(st.session_state.ren_corretor, nova_comissao_calc)
                         if st.session_state.ren_corretor == "MARCO":
+                            base_liq_ren = calcular_base_liquida_marco(nova_comissao_calc)
                             st.markdown(
                                 f"Nova Comissão total: **{format_brl(nova_comissao_calc)}**  |  "
+                                f"Base (-11,20%): **{format_brl(base_liq_ren)}**  |  "
                                 f"Comissão MARCO (40%): **{format_brl(nova_comissao_corr)}**"
                             )
                         else:
@@ -1234,7 +1278,7 @@ with aba_dashboard:
             rm1, rm2, rm3, rm4 = st.columns(4)
             rm1.metric("Prêmio Líquido (Período)", format_brl(premio_ma_d))
             rm2.metric("Comissão a Receber (Período)", format_brl(comissao_ma_d))
-            rm3.metric("Comissão MARCO — 40% (Período)", format_brl(comissao_marco_ma_d))
+            rm3.metric("Comissão MARCO — 40% s/ Base Líq. (Período)", format_brl(comissao_marco_ma_d))
             rm4.metric("Registros (Período)", f"{len(df_recorte_ma)}")
 
         st.markdown("---")
@@ -1284,7 +1328,7 @@ with aba_dashboard:
                     chave_sel_al = f"alerta_sel_{row_idx}"
                     ca6.selectbox(
                         "Status da renovação",
-                        options=["-- Selecione --", "Renovado", "Não Renovado"],
+                        options=["-- Selecione --", "Renovar", "Não Renovar"],
                         key=chave_sel_al,
                         on_change=marcar_acao_alerta_callback,
                         args=(chave_sel_al, row_idx),
