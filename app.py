@@ -1639,20 +1639,39 @@ with aba_dashboard:
         if df_tabela.empty:
             st.info("Nenhum registro encontrado para os filtros selecionados.")
         else:
-            todos_clientes_dash = sorted(
-                df_tabela["Nome do Cliente"].dropna().unique(),
+            corretores_base_tabela = sorted(
+                df_tabela["Corretor Responsável"].dropna().unique(),
                 key=normalizar_texto_ordenacao
             )
-            letras_dash = sorted({obter_letra_inicial(c) for c in todos_clientes_dash if obter_letra_inicial(c) != "#"})
-            opcoes_letras_dash = ["Todas"] + letras_dash + (["#"] if any(obter_letra_inicial(c) == "#" for c in todos_clientes_dash) else [])
+            opcoes_corretor_dash = ["Todos"] + corretores_base_tabela
 
-            col_db_busca, col_db_letra = st.columns([3, 2])
+            col_db_busca, col_db_corr, col_db_letra = st.columns([2.5, 1.8, 1.7])
             with col_db_busca:
                 busca_cliente = st.text_input(
                     "🔎 Buscar cliente pelo nome:",
                     placeholder="Digite o nome do segurado...",
                     key="busca_cliente_dash"
                 )
+            with col_db_corr:
+                corretor_dash_sel = st.selectbox(
+                    "👤 Corretor Responsável:",
+                    options=opcoes_corretor_dash,
+                    format_func=lambda c: "Todos os corretores" if c == "Todos" else c,
+                    key="filtro_corretor_base_dash"
+                )
+
+            df_tabela_corr = (
+                df_tabela if corretor_dash_sel == "Todos"
+                else df_tabela[df_tabela["Corretor Responsável"] == corretor_dash_sel]
+            )
+
+            todos_clientes_dash = sorted(
+                df_tabela_corr["Nome do Cliente"].dropna().unique(),
+                key=normalizar_texto_ordenacao
+            )
+            letras_dash = sorted({obter_letra_inicial(c) for c in todos_clientes_dash if obter_letra_inicial(c) != "#"})
+            opcoes_letras_dash = ["Todas"] + letras_dash + (["#"] if any(obter_letra_inicial(c) == "#" for c in todos_clientes_dash) else [])
+
             with col_db_letra:
                 letra_dash = st.selectbox(
                     "🔤 Ordem alfabética (Letra inicial):",
@@ -1661,12 +1680,16 @@ with aba_dashboard:
                     key="filtro_letra_dash"
                 )
 
-            filtro_dash_ativo = bool(busca_cliente.strip()) or (letra_dash != "Todas")
+            filtro_dash_ativo = (
+                bool(busca_cliente.strip())
+                or (letra_dash != "Todas")
+                or (corretor_dash_sel != "Todos")
+            )
 
             if not filtro_dash_ativo:
                 st.info(
-                    f"🔒 **{len(todos_clientes_dash)}** segurado(s) único(s) ({len(df_tabela)} registro(s) no total). "
-                    "Digite o nome do segurado ou selecione uma letra inicial para exibir os detalhes."
+                    f"🔒 **{len(todos_clientes_dash)}** segurado(s) único(s) ({len(df_tabela_corr)} registro(s) no total). "
+                    "Digite o nome do segurado, selecione um corretor responsável ou escolha uma letra inicial para exibir os detalhes."
                 )
             else:
                 clientes_dash_ord = todos_clientes_dash
@@ -1680,7 +1703,7 @@ with aba_dashboard:
                 if not clientes_dash_ord:
                     st.warning("Nenhum segurado encontrado para os filtros selecionados.")
                 else:
-                    qtd_regs_exibidos = len(df_tabela[df_tabela["Nome do Cliente"].isin(clientes_dash_ord)])
+                    qtd_regs_exibidos = len(df_tabela_corr[df_tabela_corr["Nome do Cliente"].isin(clientes_dash_ord)])
                     st.caption(
                         f"Exibindo **{len(clientes_dash_ord)}** segurado(s) único(s) ({qtd_regs_exibidos} registro(s)). "
                         "Clique no nome para ver todos os documentos."
@@ -1694,7 +1717,7 @@ with aba_dashboard:
                     ]
 
                     for cli_nome in clientes_dash_ord:
-                        df_sub = df_tabela[df_tabela["Nome do Cliente"] == cli_nome].sort_values(
+                        df_sub = df_tabela_corr[df_tabela_corr["Nome do Cliente"] == cli_nome].sort_values(
                             ["Início de Vigência", "Data de Emissão"], ascending=[True, True]
                         )
                         ult = df_sub.iloc[-1]
