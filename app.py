@@ -779,6 +779,12 @@ with aba_cadastro:
 
                     chave_cli = gerar_chave_cliente(cliente_nome)
                     with st.expander(titulo_expander, expanded=False):
+                        novo_nome_cliente = st.text_input(
+                            "✏️ Nome do Cliente",
+                            value=cliente_nome,
+                            key=f"nome_cli_edit_{chave_cli}"
+                        )
+
                         df_cli_sem_nome = df_cli.drop(columns=["Nome do Cliente"]).reset_index(drop=True)
                         df_cli_editado = st.data_editor(
                             df_cli_sem_nome,
@@ -801,21 +807,25 @@ with aba_cadastro:
                         )
 
                         if st.button(f"💾 Salvar Alterações de {cliente_nome}", key=f"btn_save_cli_{chave_cli}"):
-                            df_restante = df_atual_base[df_atual_base["Nome do Cliente"] != cliente_nome].copy()
-                            if not df_cli_editado.empty:
-                                df_cli_editado.insert(0, "Nome do Cliente", cliente_nome)
-                                df_cli_editado["Valor da Comissão a Receber"] = (
-                                    pd.to_numeric(df_cli_editado["Prêmio Líquido"], errors="coerce").fillna(0.0) *
-                                    (pd.to_numeric(df_cli_editado["Percentual de Comissão (%)"], errors="coerce").fillna(0.0) / 100.0)
-                                ).round(2)
-                                df_novo_total = pd.concat([df_restante, df_cli_editado], ignore_index=True)
+                            nome_final = novo_nome_cliente.strip()
+                            if not nome_final:
+                                st.error("O nome do cliente não pode ficar vazio.")
                             else:
-                                df_novo_total = df_restante.reset_index(drop=True)
+                                df_restante = df_atual_base[df_atual_base["Nome do Cliente"] != cliente_nome].copy()
+                                if not df_cli_editado.empty:
+                                    df_cli_editado.insert(0, "Nome do Cliente", nome_final)
+                                    df_cli_editado["Valor da Comissão a Receber"] = (
+                                        pd.to_numeric(df_cli_editado["Prêmio Líquido"], errors="coerce").fillna(0.0) *
+                                        (pd.to_numeric(df_cli_editado["Percentual de Comissão (%)"], errors="coerce").fillna(0.0) / 100.0)
+                                    ).round(2)
+                                    df_novo_total = pd.concat([df_restante, df_cli_editado], ignore_index=True)
+                                else:
+                                    df_novo_total = df_restante.reset_index(drop=True)
 
-                            st.session_state.carteira_df = padronizar_colunas_df(df_novo_total)
-                            salvar_dados_persistentes(st.session_state.carteira_df)
-                            st.success(f"Registros de **{cliente_nome}** atualizados permanentemente!")
-                            st.rerun()
+                                st.session_state.carteira_df = padronizar_colunas_df(df_novo_total)
+                                salvar_dados_persistentes(st.session_state.carteira_df)
+                                st.success(f"Registros de **{nome_final}** atualizados permanentemente!")
+                                st.rerun()
 
 # ==========================================
 # ABA 3: RENOVAÇÕES
