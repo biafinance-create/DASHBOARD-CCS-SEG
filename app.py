@@ -117,7 +117,15 @@ def padronizar_colunas_df(df: pd.DataFrame) -> pd.DataFrame:
     com_calc = (df["Prêmio Líquido"] * (df["Percentual de Comissão (%)"] / 100.0)).round(2)
     com_existente = pd.to_numeric(df["Valor da Comissão a Receber"], errors="coerce")
     df["Valor da Comissão a Receber"] = com_existente.fillna(com_calc)
-    return df
+    return df.reset_index(drop=True)
+
+def calcular_assinatura_base(df: pd.DataFrame) -> str:
+    """Gera um hash único do conteúdo atual da base para detectar qualquer edição, inclusão ou exclusão."""
+    df_p = padronizar_colunas_df(df)
+    if df_p.empty:
+        return "vazio"
+    csv_bytes = df_p.to_csv(index=True, sep=";").encode("utf-8")
+    return hashlib.md5(csv_bytes).hexdigest()
 
 def carregar_dados_persistentes() -> pd.DataFrame:
     """Carrega os dados salvos no GitHub (se token configurado) ou localmente."""
@@ -140,13 +148,18 @@ def carregar_dados_persistentes() -> pd.DataFrame:
     return pd.DataFrame(columns=COLUNAS_PADRAO)
 
 def salvar_dados_persistentes(df: pd.DataFrame):
-    """Salva os dados permanentemente no GitHub (sobrevive a F5 e reinicializações)."""
+    """Salva os dados permanentemente no GitHub e atualiza a assinatura da base."""
     df_salvar = padronizar_colunas_df(df)
-    for col_dt in ["Data de Emissão", "Início de Vigência", "Fim de Vigência"]:
-        if col_dt in df_salvar.columns and not df_salvar.empty:
-            df_salvar[col_dt] = pd.to_datetime(df_salvar[col_dt], errors="coerce").dt.strftime("%Y-%m-%d")
+    st.session_state.carteira_df = df_salvar
+    st.session_state.base_hash_atual = calcular_assinatura_base(df_salvar)
+    st.session_state.ren_chave_carregada = None
 
-    csv_buffer = df_salvar.to_csv(index=False, sep=";")
+    df_export_csv = df_salvar.copy()
+    for col_dt in ["Data de Emissão", "Início de Vigência", "Fim de Vigência"]:
+        if col_dt in df_export_csv.columns and not df_export_csv.empty:
+            df_export_csv[col_dt] = pd.to_datetime(df_export_csv[col_dt], errors="coerce").dt.strftime("%Y-%m-%d")
+
+    csv_buffer = df_export_csv.to_csv(index=False, sep=";")
     token = st.secrets.get("GITHUB_TOKEN", None)
 
     if token:
@@ -167,7 +180,7 @@ def salvar_dados_persistentes(df: pd.DataFrame):
         if resp_put.status_code not in (200, 201):
             st.error(f"Erro ao sincronizar com o GitHub: {resp_put.json().get('message')}")
     else:
-        df_salvar.to_csv(ARQUIVO_DADOS, index=False, sep=";", encoding="utf-8-sig")
+        df_export_csv.to_csv(ARQUIVO_DADOS, index=False, sep=";", encoding="utf-8-sig")
 
 # ==========================================
 # FUNÇÕES AUXILIARES E CALLBACKS
@@ -305,14 +318,15 @@ def atualizar_ren_por_inicio_vigencia():
     st.session_state.ren_mes_prod = MESES_PT[dt_ini.month]
     st.session_state.ren_ano_prod = int(dt_ini.year)
 
-def preencher_campos_renovacao_por_idx(idx_sel):
-    df_base = st.session_state.carteira_df
+def preencher_campos_renovacao_por_idx(idx_sel, base_hash: str):
+    df_base = padronizar_colunas_df(st.session_state.carteira_df)
     if idx_sel is not None and idx_sel in df_base.index:
         reg = df_base.loc[idx_sel]
         fim_anterior = pd.to_datetime(reg["Fim de Vigência"]).date() if pd.notna(reg["Fim de Vigência"]) else date.today()
         corr_ant = str(reg["Corretor Responsável"]).strip()
         seg_ant = str(reg["Seguradora"]).strip()
         st.session_state.ren_idx_carregado = idx_sel
+        st.session_state.ren_chave_carregada = f"{base_hash}_{idx_sel}"
         st.session_state.ren_seguradora = seg_ant
         if "ren_seguradora_auto_sel" in st.session_state:
             st.session_state.ren_seguradora_auto_sel = seg_ant if seg_ant else None
@@ -358,11 +372,11 @@ def adicionar_apolice_callback():
         "Status_Acao_Renovacao": "Pendente"
     }])
 
-    st.session_state.carteira_df = pd.concat(
+    df_atualizado = pd.concat(
         [padronizar_colunas_df(st.session_state.carteira_df), novo_registro],
         ignore_index=True
     )
-    salvar_dados_persistentes(st.session_state.carteira_df)
+    salvar_dados_persistentes(df_atualizado)
 
     hoje = date.today()
     st.session_state.input_cliente = ""
@@ -422,11 +436,8 @@ def registrar_renovacao_callback():
         "Status_Acao_Renovacao": "Pendente"
     }])
 
-    st.session_state.carteira_df = pd.concat(
-        [df_base, novo_registro_ren],
-        ignore_index=True
-    )
-    salvar_dados_persistentes(st.session_state.carteira_df)
+    df_atualizado = pd.concat([df_base, novo_registro_ren], ignore_index=True)
+    salvar_dados_persistentes(df_atualizado)
 
     st.session_state.msg_erro_renovacao = ""
     st.session_state.msg_sucesso_renovacao = f"Renovação de **{nome_cliente}** registrada e salva permanentemente!"
@@ -439,21 +450,20 @@ def marcar_acao_alerta_callback(chave_sel, row_idx):
     df_base = padronizar_colunas_df(st.session_state.carteira_df)
     if row_idx in df_base.index:
         if escolha_label == "Renovar":
+            # Marca como Renovado apenas se o usuário confirmar no fluxo ou já marcar no menu suspenso
             df_base.loc[row_idx, "Status_Acao_Renovacao"] = "Renovado"
-            st.session_state.carteira_df = df_base
-            salvar_dados_persistentes(st.session_state.carteira_df)
+            salvar_dados_persistentes(df_base)
 
             nome_cli = str(df_base.loc[row_idx, "Nome do Cliente"]).strip()
             st.session_state.busca_ren_nome = nome_cli
             st.session_state.ren_cliente_escolhido_radio = nome_cli
-            preencher_campos_renovacao_por_idx(row_idx)
+            preencher_campos_renovacao_por_idx(row_idx, st.session_state.base_hash_atual)
             st.session_state.ir_para_aba_renovacoes = True
             st.session_state.msg_erro_renovacao = ""
-            st.session_state.msg_sucesso_renovacao = f"Apólice de **{nome_cli}** carregada para renovação!"
+            st.session_state.msg_sucesso_renovacao = f"Apólice de **{nome_cli}** marcada como Renovada e carregada abaixo para lançar o novo ciclo!"
         elif escolha_label == "Não Renovar":
             df_base.loc[row_idx, "Status_Acao_Renovacao"] = "Não Renovado"
-            st.session_state.carteira_df = df_base
-            salvar_dados_persistentes(st.session_state.carteira_df)
+            salvar_dados_persistentes(df_base)
 
 # Inicialização e migração segura do session_state
 hoje_init = date.today()
@@ -461,6 +471,9 @@ if "carteira_df" not in st.session_state:
     st.session_state.carteira_df = carregar_dados_persistentes()
 else:
     st.session_state.carteira_df = padronizar_colunas_df(st.session_state.carteira_df)
+
+if "base_hash_atual" not in st.session_state:
+    st.session_state.base_hash_atual = calcular_assinatura_base(st.session_state.carteira_df)
 
 if "seguradora_clicada_dash" not in st.session_state:
     st.session_state.seguradora_clicada_dash = None
@@ -497,6 +510,8 @@ if "msg_sucesso_cadastro" not in st.session_state:
 
 if "ren_idx_carregado" not in st.session_state:
     st.session_state.ren_idx_carregado = None
+if "ren_chave_carregada" not in st.session_state:
+    st.session_state.ren_chave_carregada = None
 if "ren_seguradora" not in st.session_state:
     st.session_state.ren_seguradora = ""
 if "ren_corretor" not in st.session_state or st.session_state.ren_corretor not in OPCOES_CORRETOR:
@@ -667,7 +682,7 @@ def exportar_excel(df_export: pd.DataFrame) -> bytes:
 # CABEÇALHO & NAVEGAÇÃO POR ABAS
 # ==========================================
 if LOGO_PATH:
-    col_logo, col_titulo = st.columns([1, 9], vertical_alignment="center")
+    col_logo, col_titulo, col_sync = st.columns([1, 7.5, 1.5], vertical_alignment="center")
     with col_logo:
         st.image(LOGO_PATH, width=95)
     with col_titulo:
@@ -675,8 +690,22 @@ if LOGO_PATH:
             "<h1 style='margin: 0; padding: 0;'>BEM VINDO AO ANALÍTICO CCS SEG</h1>",
             unsafe_allow_html=True
         )
+    with col_sync:
+        if st.button("🔄 Sincronizar Base", help="Recarrega os dados diretamente do arquivo salvo"):
+            st.session_state.carteira_df = carregar_dados_persistentes()
+            st.session_state.base_hash_atual = calcular_assinatura_base(st.session_state.carteira_df)
+            st.session_state.ren_chave_carregada = None
+            st.rerun()
 else:
-    st.title("BEM VINDO AO ANALÍTICO CCS SEG")
+    col_titulo, col_sync = st.columns([8.5, 1.5], vertical_alignment="center")
+    with col_titulo:
+        st.title("BEM VINDO AO ANALÍTICO CCS SEG")
+    with col_sync:
+        if st.button("🔄 Sincronizar Base", help="Recarrega os dados diretamente do arquivo salvo"):
+            st.session_state.carteira_df = carregar_dados_persistentes()
+            st.session_state.base_hash_atual = calcular_assinatura_base(st.session_state.carteira_df)
+            st.session_state.ren_chave_carregada = None
+            st.rerun()
 
 if not st.secrets.get("GITHUB_TOKEN", None):
     st.warning("⚠️ **Aviso de Armazenamento:** Configure o `GITHUB_TOKEN` nos *Secrets* do Streamlit Cloud para que seus dados fiquem salvos permanentemente ao recarregar a página.")
@@ -844,11 +873,11 @@ with aba_cadastro:
                     com_imp_calc = (df_imp["Prêmio Líquido"] * (df_imp["Percentual de Comissão (%)"] / 100.0)).round(2)
                     df_imp["Valor da Comissão a Receber"] = pd.to_numeric(df_imp["Valor da Comissão a Receber"], errors="coerce").fillna(com_imp_calc)
 
-                    st.session_state.carteira_df = pd.concat(
+                    df_atualizado = pd.concat(
                         [padronizar_colunas_df(st.session_state.carteira_df), df_imp],
                         ignore_index=True
                     )
-                    salvar_dados_persistentes(st.session_state.carteira_df)
+                    salvar_dados_persistentes(df_atualizado)
                     st.success(f"{len(df_imp)} registros importados e salvos com sucesso!")
                     st.rerun()
                 except Exception as e:
@@ -937,7 +966,7 @@ with aba_cadastro:
                         f"Prêmio acumulado: {format_brl(premio_total_cli)}"
                     )
 
-                    chave_cli = gerar_chave_cliente(cliente_nome)
+                    chave_cli = f"{gerar_chave_cliente(cliente_nome)}_{st.session_state.base_hash_atual[:6]}"
                     with st.expander(titulo_expander, expanded=False):
                         novo_nome_cliente = st.text_input(
                             "✏️ Nome do Cliente",
@@ -989,8 +1018,7 @@ with aba_cadastro:
                                 else:
                                     df_novo_total = df_restante.reset_index(drop=True)
 
-                                st.session_state.carteira_df = padronizar_colunas_df(df_novo_total)
-                                salvar_dados_persistentes(st.session_state.carteira_df)
+                                salvar_dados_persistentes(df_novo_total)
                                 st.success(f"Registros de **{nome_final}** atualizados permanentemente!")
                                 st.rerun()
 
@@ -999,7 +1027,7 @@ with aba_cadastro:
 # ==========================================
 with aba_renovacoes:
     st.subheader("🔄 Registrar Renovação de Segurado")
-    st.caption("Digite o nome do segurado para autocompletar, puxar os dados da apólice anterior e registrar o novo ciclo.")
+    st.caption("Digite o nome do segurado para autocompletar, puxar os dados atualizados da base e registrar o novo ciclo.")
 
     if st.session_state.msg_erro_renovacao:
         st.error(st.session_state.msg_erro_renovacao)
@@ -1007,6 +1035,7 @@ with aba_renovacoes:
         st.success(st.session_state.msg_sucesso_renovacao)
 
     df_base_ren_all = padronizar_colunas_df(st.session_state.carteira_df)
+    hash_atual_ren = calcular_assinatura_base(df_base_ren_all)
     df_base_ren = df_base_ren_all[df_base_ren_all["Tipo de Documento"] == "Apólice"].copy()
 
     if df_base_ren.empty:
@@ -1016,15 +1045,21 @@ with aba_renovacoes:
             df_base_ren["Nome do Cliente"].dropna().unique(),
             key=normalizar_texto_ordenacao
         )
+        opcoes_busca_ren = [""] + clientes_ren_lista
+        valor_busca_atual = st.session_state.get("busca_ren_nome", "")
+        if valor_busca_atual not in opcoes_busca_ren:
+            st.session_state.busca_ren_nome = ""
+
         busca_ren_nome = st.selectbox(
             "🔎 Buscar segurado pelo nome (digite para filtrar):",
-            options=[""] + clientes_ren_lista,
+            options=opcoes_busca_ren,
             format_func=lambda x: "Digite ou selecione o nome do segurado..." if x == "" else x,
             key="busca_ren_nome"
         )
 
         if not str(busca_ren_nome).strip():
             st.session_state.ren_idx_carregado = None
+            st.session_state.ren_chave_carregada = None
             st.info("Selecione ou digite o nome do segurado acima para carregar a apólice base e registrar a renovação.")
         else:
             df_correspondentes = df_base_ren[
@@ -1033,6 +1068,7 @@ with aba_renovacoes:
 
             if df_correspondentes.empty:
                 st.session_state.ren_idx_carregado = None
+                st.session_state.ren_chave_carregada = None
                 st.warning(f"Nenhum segurado encontrado com o termo **'{busca_ren_nome}'**.")
             else:
                 clientes_encontrados = sorted(
@@ -1072,11 +1108,12 @@ with aba_renovacoes:
                         f"O segurado **{cliente_escolhido_ren}** possui {len(indices_apolices_cliente)} apólices. Escolha qual apólice deseja renovar:",
                         options=indices_apolices_cliente,
                         format_func=formatar_apolice_cliente,
-                        key=f"ren_apolice_cliente_radio_{gerar_chave_cliente(cliente_escolhido_ren)}"
+                        key=f"ren_apolice_cliente_radio_{gerar_chave_cliente(cliente_escolhido_ren)}_{hash_atual_ren[:6]}"
                     )
 
-                if idx_selecionado is not None and st.session_state.ren_idx_carregado != idx_selecionado:
-                    preencher_campos_renovacao_por_idx(idx_selecionado)
+                chave_esperada_ren = f"{hash_atual_ren}_{idx_selecionado}"
+                if idx_selecionado is not None and st.session_state.ren_chave_carregada != chave_esperada_ren:
+                    preencher_campos_renovacao_por_idx(idx_selecionado, hash_atual_ren)
 
                 reg_anterior = df_base_ren.loc[idx_selecionado]
                 premio_ant_ren = float(reg_anterior["Prêmio Líquido"])
@@ -1183,8 +1220,8 @@ with aba_renovacoes:
 with aba_mes_emissao:
     st.subheader("📅 Segurados Organizados por Mês de Emissão")
     st.caption(
-        "Exibe os seguros ativos de cada mês de emissão. Quando um seguro é renovado, a vigência antiga é substituída "
-        "pelas datas da renovação. Clientes com mais de uma apólice possuem menu suspenso diretamente na tabela."
+        "Exibe os seguros ativos de cada mês de emissão acompanhando a base de dados. Quando um seguro é renovado, "
+        "a vigência antiga é substituída pelas datas da renovação. Clientes com mais de uma apólice possuem menu suspenso diretamente na tabela."
     )
 
     df_agenda_base = padronizar_colunas_df(st.session_state.carteira_df)
@@ -1225,12 +1262,15 @@ with aba_mes_emissao:
             df_agenda_ativas["Nome do Cliente"].dropna().unique(),
             key=normalizar_texto_ordenacao
         )
+        opcoes_agenda_busca = [""] + clientes_agenda_lista
+        if st.session_state.get("busca_agenda_mes", "") not in opcoes_agenda_busca:
+            st.session_state.busca_agenda_mes = ""
 
         col_f1, col_f2 = st.columns([3, 2])
         with col_f1:
             busca_agenda = st.selectbox(
                 "🔎 Buscar segurado na agenda (digite para filtrar):",
-                options=[""] + clientes_agenda_lista,
+                options=opcoes_agenda_busca,
                 format_func=lambda x: "Todos os segurados (ou digite para filtrar)..." if x == "" else x,
                 key="busca_agenda_mes"
             )
@@ -1505,7 +1545,7 @@ with aba_dashboard:
                     ca4.caption(f"Vence: **{fim_al_str}** ({int(r_alerta['Dias_Para_Vencer'])}d)")
                     ca5.caption(f"Prêmio: **{format_brl(r_alerta['Prêmio Líquido'])}**")
 
-                    chave_sel_al = f"alerta_sel_{row_idx}"
+                    chave_sel_al = f"alerta_sel_{row_idx}_{st.session_state.base_hash_atual[:6]}"
                     ca6.selectbox(
                         "Status da renovação",
                         options=["-- Selecione --", "Renovar", "Não Renovar"],
@@ -1873,12 +1913,15 @@ with aba_dashboard:
                 df_tabela["Nome do Cliente"].dropna().unique(),
                 key=normalizar_texto_ordenacao
             )
+            opcoes_busca_cli_dash = [""] + clientes_tabela_opcoes
+            if st.session_state.get("busca_cliente_dash", "") not in opcoes_busca_cli_dash:
+                st.session_state.busca_cliente_dash = ""
 
             col_db_busca, col_db_corr, col_db_letra = st.columns([2.5, 1.8, 1.7])
             with col_db_busca:
                 busca_cliente = st.selectbox(
                     "🔎 Buscar cliente pelo nome (digite para filtrar):",
-                    options=[""] + clientes_tabela_opcoes,
+                    options=opcoes_busca_cli_dash,
                     format_func=lambda x: "Selecione ou digite o nome do segurado..." if x == "" else x,
                     key="busca_cliente_dash"
                 )
