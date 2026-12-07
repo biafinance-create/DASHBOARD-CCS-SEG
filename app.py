@@ -7,6 +7,7 @@ import requests
 import base64
 import io
 import os
+import html
 import hashlib
 import unicodedata
 import inspect
@@ -1187,7 +1188,7 @@ with aba_mes_emissao:
     st.subheader("📅 Segurados Organizados por Mês de Emissão")
     st.caption(
         "Exibe os seguros ativos de cada mês de emissão. Quando um seguro é renovado, a vigência antiga é substituída "
-        "pelas datas da renovação. Clientes com mais de uma apólice ficam na planilha e também possuem menu suspenso para abrir os seguros."
+        "pelas datas da renovação. Clientes com mais de uma apólice possuem menu suspenso diretamente na tabela."
     )
 
     df_agenda_base = padronizar_colunas_df(st.session_state.carteira_df)
@@ -1270,46 +1271,71 @@ with aba_mes_emissao:
             )
 
             with st.expander(titulo_mes, expanded=True):
-                linhas_tabela_mes = []
-                grupos_multiplos = []
-                clientes_ja_na_tabela = set()
+                html_rows = []
+                td_style = "padding:10px; border-bottom:1px solid #e5e7eb; vertical-align:top;"
 
-                for _, r_m in df_mes.iterrows():
-                    cliente_nome = str(r_m["Nome do Cliente"]).strip()
-                    grupo_cli = df_mes[df_mes["Nome do Cliente"] == cliente_nome]
+                for cliente_nome, grupo_cli in df_mes.groupby("Nome do Cliente", sort=False):
+                    grupo_ord = grupo_cli.sort_values(["Data de Emissão", "Seguradora"])
+                    primeira = grupo_ord.iloc[0]
 
-                    if len(grupo_cli) == 1:
-                        linhas_tabela_mes.append({
-                            "Nome do Cliente": cliente_nome,
-                            "Seguradora": r_m["Seguradora"],
-                            "Data de Emissão": r_m["Data de Emissão"].strftime("%d/%m/%Y") if pd.notna(r_m["Data de Emissão"]) else "-",
-                            "Início de Vigência": r_m["Início de Vigência"].strftime("%d/%m/%Y") if pd.notna(r_m["Início de Vigência"]) else "-",
-                            "Fim de Vigência": r_m["Fim de Vigência"].strftime("%d/%m/%Y") if pd.notna(r_m["Fim de Vigência"]) else "-"
-                        })
-                    elif cliente_nome not in clientes_ja_na_tabela:
-                        clientes_ja_na_tabela.add(cliente_nome)
-                        grupos_multiplos.append((cliente_nome, grupo_cli))
-                        linhas_tabela_mes.append({
-                            "Nome do Cliente": f"{cliente_nome} ({len(grupo_cli)} apólices)",
-                            "Seguradora": r_m["Seguradora"],
-                            "Data de Emissão": r_m["Data de Emissão"].strftime("%d/%m/%Y") if pd.notna(r_m["Data de Emissão"]) else "-",
-                            "Início de Vigência": r_m["Início de Vigência"].strftime("%d/%m/%Y") if pd.notna(r_m["Início de Vigência"]) else "-",
-                            "Fim de Vigência": r_m["Fim de Vigência"].strftime("%d/%m/%Y") if pd.notna(r_m["Fim de Vigência"]) else "-"
-                        })
+                    nome_esc = html.escape(str(cliente_nome))
+                    seg_esc = html.escape(str(primeira["Seguradora"]))
+                    dt_em = primeira["Data de Emissão"].strftime("%d/%m/%Y") if pd.notna(primeira["Data de Emissão"]) else "-"
+                    dt_ini = primeira["Início de Vigência"].strftime("%d/%m/%Y") if pd.notna(primeira["Início de Vigência"]) else "-"
+                    dt_fim = primeira["Fim de Vigência"].strftime("%d/%m/%Y") if pd.notna(primeira["Fim de Vigência"]) else "-"
 
-                if linhas_tabela_mes:
-                    st.dataframe(pd.DataFrame(linhas_tabela_mes), use_container_width=True, hide_index=True)
+                    if len(grupo_ord) == 1:
+                        html_rows.append(
+                            f"<tr>"
+                            f"<td style='{td_style}'>{nome_esc}</td>"
+                            f"<td style='{td_style}'>{seg_esc}</td>"
+                            f"<td style='{td_style}'>{dt_em}</td>"
+                            f"<td style='{td_style}'>{dt_ini}</td>"
+                            f"<td style='{td_style}'>{dt_fim}</td>"
+                            f"</tr>"
+                        )
+                    else:
+                        sub_linhas = "".join(
+                            f"<div style='padding: 5px 0; border-top: 1px solid #e5e7eb;'>"
+                            f"<b>Seguradora:</b> {html.escape(str(r_sub['Seguradora']))} &nbsp;|&nbsp; "
+                            f"<b>Emissão:</b> {r_sub['Data de Emissão'].strftime('%d/%m/%Y') if pd.notna(r_sub['Data de Emissão']) else '-'} &nbsp;|&nbsp; "
+                            f"<b>Início:</b> {r_sub['Início de Vigência'].strftime('%d/%m/%Y') if pd.notna(r_sub['Início de Vigência']) else '-'} &nbsp;|&nbsp; "
+                            f"<b>Fim:</b> {r_sub['Fim de Vigência'].strftime('%d/%m/%Y') if pd.notna(r_sub['Fim de Vigência']) else '-'}"
+                            f"</div>"
+                            for _, r_sub in grupo_ord.iterrows()
+                        )
+                        html_rows.append(
+                            f"<tr>"
+                            f"<td style='{td_style}'>"
+                            f"<details>"
+                            f"<summary style='cursor:pointer; font-weight:600;'>{nome_esc} ({len(grupo_ord)} apólices)</summary>"
+                            f"<div style='margin-top:6px; padding:8px; background:#f8fafc; border-radius:6px; font-size:0.9em;'>{sub_linhas}</div>"
+                            f"</details>"
+                            f"</td>"
+                            f"<td style='{td_style}'>{seg_esc}</td>"
+                            f"<td style='{td_style}'>{dt_em}</td>"
+                            f"<td style='{td_style}'>{dt_ini}</td>"
+                            f"<td style='{td_style}'>{dt_fim}</td>"
+                            f"</tr>"
+                        )
 
-                for cliente_nome, grupo_cli in grupos_multiplos:
-                    chave_exp_mes = f"exp_agenda_m{mes_num}_{gerar_chave_cliente(cliente_nome)}"
-                    with st.expander(f"📁 {cliente_nome} ({len(grupo_cli)} apólices) — clique para ver os seguros", key=chave_exp_mes):
-                        df_sub_mes = pd.DataFrame({
-                            "Seguradora": grupo_cli["Seguradora"],
-                            "Data de Emissão": grupo_cli["Data de Emissão"].dt.strftime("%d/%m/%Y").fillna("-"),
-                            "Início de Vigência": grupo_cli["Início de Vigência"].dt.strftime("%d/%m/%Y").fillna("-"),
-                            "Fim de Vigência": grupo_cli["Fim de Vigência"].dt.strftime("%d/%m/%Y").fillna("-")
-                        })
-                        st.dataframe(df_sub_mes, use_container_width=True, hide_index=True)
+                tabela_html = (
+                    "<div style='overflow-x:auto; border:1px solid #e5e7eb; border-radius:8px;'>"
+                    "<table style='width:100%; border-collapse:collapse; font-size:0.95em;'>"
+                    "<thead>"
+                    "<tr style='background:#f3f4f6; text-align:left; border-bottom:1px solid #d1d5db;'>"
+                    "<th style='padding:10px;'>Nome do Cliente</th>"
+                    "<th style='padding:10px;'>Seguradora</th>"
+                    "<th style='padding:10px;'>Data de Emissão</th>"
+                    "<th style='padding:10px;'>Início de Vigência</th>"
+                    "<th style='padding:10px;'>Fim de Vigência</th>"
+                    "</tr>"
+                    "</thead>"
+                    "<tbody style='line-height:1.5;'>"
+                    + "".join(html_rows)
+                    + "</tbody></table></div>"
+                )
+                st.markdown(tabela_html, unsafe_allow_html=True)
 
         if not encontrou_algum:
             st.info("Nenhum segurado encontrado para o filtro selecionado.")
