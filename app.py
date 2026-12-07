@@ -1187,7 +1187,7 @@ with aba_mes_emissao:
     st.subheader("📅 Segurados Organizados por Mês de Emissão")
     st.caption(
         "Exibe os seguros ativos de cada mês de emissão. Quando um seguro é renovado, a vigência antiga é substituída "
-        "pelas datas da renovação. Clientes com mais de uma apólice aparecem em menu suspenso para abrir os seguros."
+        "pelas datas da renovação. Clientes com mais de uma apólice ficam na planilha e também possuem menu suspenso para abrir os seguros."
     )
 
     df_agenda_base = padronizar_colunas_df(st.session_state.carteira_df)
@@ -1270,24 +1270,35 @@ with aba_mes_emissao:
             )
 
             with st.expander(titulo_mes, expanded=True):
-                linhas_unicas = []
+                linhas_tabela_mes = []
                 grupos_multiplos = []
+                clientes_ja_na_tabela = set()
 
-                for cliente_nome, grupo_cli in df_mes.groupby("Nome do Cliente", sort=False):
+                for _, r_m in df_mes.iterrows():
+                    cliente_nome = str(r_m["Nome do Cliente"]).strip()
+                    grupo_cli = df_mes[df_mes["Nome do Cliente"] == cliente_nome]
+
                     if len(grupo_cli) == 1:
-                        r_u = grupo_cli.iloc[0]
-                        linhas_unicas.append({
+                        linhas_tabela_mes.append({
                             "Nome do Cliente": cliente_nome,
-                            "Seguradora": r_u["Seguradora"],
-                            "Data de Emissão": r_u["Data de Emissão"].strftime("%d/%m/%Y") if pd.notna(r_u["Data de Emissão"]) else "-",
-                            "Início de Vigência": r_u["Início de Vigência"].strftime("%d/%m/%Y") if pd.notna(r_u["Início de Vigência"]) else "-",
-                            "Fim de Vigência": r_u["Fim de Vigência"].strftime("%d/%m/%Y") if pd.notna(r_u["Fim de Vigência"]) else "-"
+                            "Seguradora": r_m["Seguradora"],
+                            "Data de Emissão": r_m["Data de Emissão"].strftime("%d/%m/%Y") if pd.notna(r_m["Data de Emissão"]) else "-",
+                            "Início de Vigência": r_m["Início de Vigência"].strftime("%d/%m/%Y") if pd.notna(r_m["Início de Vigência"]) else "-",
+                            "Fim de Vigência": r_m["Fim de Vigência"].strftime("%d/%m/%Y") if pd.notna(r_m["Fim de Vigência"]) else "-"
                         })
-                    else:
+                    elif cliente_nome not in clientes_ja_na_tabela:
+                        clientes_ja_na_tabela.add(cliente_nome)
                         grupos_multiplos.append((cliente_nome, grupo_cli))
+                        linhas_tabela_mes.append({
+                            "Nome do Cliente": f"{cliente_nome} ({len(grupo_cli)} apólices)",
+                            "Seguradora": r_m["Seguradora"],
+                            "Data de Emissão": r_m["Data de Emissão"].strftime("%d/%m/%Y") if pd.notna(r_m["Data de Emissão"]) else "-",
+                            "Início de Vigência": r_m["Início de Vigência"].strftime("%d/%m/%Y") if pd.notna(r_m["Início de Vigência"]) else "-",
+                            "Fim de Vigência": r_m["Fim de Vigência"].strftime("%d/%m/%Y") if pd.notna(r_m["Fim de Vigência"]) else "-"
+                        })
 
-                if linhas_unicas:
-                    st.dataframe(pd.DataFrame(linhas_unicas), use_container_width=True, hide_index=True)
+                if linhas_tabela_mes:
+                    st.dataframe(pd.DataFrame(linhas_tabela_mes), use_container_width=True, hide_index=True)
 
                 for cliente_nome, grupo_cli in grupos_multiplos:
                     chave_exp_mes = f"exp_agenda_m{mes_num}_{gerar_chave_cliente(cliente_nome)}"
