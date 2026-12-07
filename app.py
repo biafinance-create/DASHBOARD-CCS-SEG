@@ -120,7 +120,6 @@ def padronizar_colunas_df(df: pd.DataFrame) -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 def calcular_assinatura_base(df: pd.DataFrame) -> str:
-    """Gera um hash único do conteúdo atual da base para detectar qualquer edição, inclusão ou exclusão."""
     df_p = padronizar_colunas_df(df)
     if df_p.empty:
         return "vazio"
@@ -128,7 +127,6 @@ def calcular_assinatura_base(df: pd.DataFrame) -> str:
     return hashlib.md5(csv_bytes).hexdigest()
 
 def carregar_dados_persistentes() -> pd.DataFrame:
-    """Carrega os dados salvos no GitHub (se token configurado) ou localmente."""
     token = st.secrets.get("GITHUB_TOKEN", None)
     if token:
         url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{ARQUIVO_DADOS}"
@@ -148,7 +146,6 @@ def carregar_dados_persistentes() -> pd.DataFrame:
     return pd.DataFrame(columns=COLUNAS_PADRAO)
 
 def salvar_dados_persistentes(df: pd.DataFrame):
-    """Salva os dados permanentemente no GitHub e atualiza a assinatura da base."""
     df_salvar = padronizar_colunas_df(df)
     st.session_state.carteira_df = df_salvar
     st.session_state.base_hash_atual = calcular_assinatura_base(df_salvar)
@@ -224,7 +221,6 @@ def obter_lista_seguradoras_cadastradas() -> list:
     return sorted(set(segs), key=normalizar_texto_ordenacao)
 
 def campo_autocomplete_cadastro(label: str, opcoes: list, key_texto: str, key_sel: str, placeholder: str, on_select_callback=None):
-    """Campo com busca dinâmica nos dados cadastrais enquanto digita, aceitando também novos nomes."""
     if SUPORTA_NEW_OPTIONS:
         atual = str(st.session_state.get(key_texto, "") or "").strip()
         opcoes_final = list(opcoes)
@@ -286,7 +282,6 @@ def atualizar_por_inicio_vigencia():
     st.session_state.input_ano_prod = int(dt_ini.year)
 
 def preencher_dados_se_cliente_existente():
-    """Ao selecionar um cliente já cadastrado no modo Endosso, preenche automaticamente seguradora, corretor e comissão."""
     if st.session_state.get("input_tipo_doc") != "Endosso":
         return
     cliente_sel = str(st.session_state.get("input_cliente", "") or "").strip()
@@ -450,7 +445,6 @@ def marcar_acao_alerta_callback(chave_sel, row_idx):
     df_base = padronizar_colunas_df(st.session_state.carteira_df)
     if row_idx in df_base.index:
         if escolha_label == "Renovar":
-            # Marca como Renovado apenas se o usuário confirmar no fluxo ou já marcar no menu suspenso
             df_base.loc[row_idx, "Status_Acao_Renovacao"] = "Renovado"
             salvar_dados_persistentes(df_base)
 
@@ -1909,6 +1903,9 @@ with aba_dashboard:
             )
             opcoes_corretor_dash = ["Todos"] + corretores_base_tabela
 
+            meses_base_tabela = sorted(df_tabela["Mes_Num"].dropna().unique().astype(int))
+            opcoes_mes_base_dash = ["Todos"] + meses_base_tabela
+
             clientes_tabela_opcoes = sorted(
                 df_tabela["Nome do Cliente"].dropna().unique(),
                 key=normalizar_texto_ordenacao
@@ -1917,7 +1914,7 @@ with aba_dashboard:
             if st.session_state.get("busca_cliente_dash", "") not in opcoes_busca_cli_dash:
                 st.session_state.busca_cliente_dash = ""
 
-            col_db_busca, col_db_corr, col_db_letra = st.columns([2.5, 1.8, 1.7])
+            col_db_busca, col_db_corr, col_db_mes, col_db_letra = st.columns([2.4, 1.5, 1.5, 1.6])
             with col_db_busca:
                 busca_cliente = st.selectbox(
                     "🔎 Buscar cliente pelo nome (digite para filtrar):",
@@ -1932,11 +1929,20 @@ with aba_dashboard:
                     format_func=lambda c: "Todos os corretores" if c == "Todos" else c,
                     key="filtro_corretor_base_dash"
                 )
+            with col_db_mes:
+                mes_base_dash_sel = st.selectbox(
+                    "🗓️ Mês:",
+                    options=opcoes_mes_base_dash,
+                    format_func=lambda m: "Todos os meses" if m == "Todos" else f"{MESES_PT[m]} — {MESES_COMPLETOS_PT[m]}",
+                    key="filtro_mes_base_dash"
+                )
 
             df_tabela_corr = (
                 df_tabela if corretor_dash_sel == "Todos"
                 else df_tabela[df_tabela["Corretor Responsável"] == corretor_dash_sel]
             )
+            if mes_base_dash_sel != "Todos":
+                df_tabela_corr = df_tabela_corr[df_tabela_corr["Mes_Num"] == mes_base_dash_sel]
 
             todos_clientes_dash = sorted(
                 df_tabela_corr["Nome do Cliente"].dropna().unique(),
@@ -1957,12 +1963,13 @@ with aba_dashboard:
                 bool(str(busca_cliente).strip())
                 or (letra_dash != "Todas")
                 or (corretor_dash_sel != "Todos")
+                or (mes_base_dash_sel != "Todos")
             )
 
             if not filtro_dash_ativo:
                 st.info(
                     f"🔒 **{len(todos_clientes_dash)}** segurado(s) único(s) ({len(df_tabela_corr)} registro(s) no total). "
-                    "Digite/selecione o nome do segurado, selecione um corretor responsável ou escolha uma letra inicial para exibir os detalhes."
+                    "Digite/selecione o nome do segurado, selecione um corretor responsável, um mês ou uma letra inicial para exibir os detalhes."
                 )
             else:
                 clientes_dash_ord = todos_clientes_dash
