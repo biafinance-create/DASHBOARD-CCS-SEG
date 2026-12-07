@@ -1185,7 +1185,10 @@ with aba_renovacoes:
 # ==========================================
 with aba_mes_emissao:
     st.subheader("📅 Segurados Organizados por Mês de Emissão")
-    st.caption("Agrupa cada segurado pelo mês de emissão (sem o ano). Caso a apólice já tenha sido renovada, exibe apenas as datas da renovação mais recente.")
+    st.caption(
+        "Exibe todos os seguros ativos de cada segurado agrupados pelo mês de emissão. "
+        "Quando um seguro é renovado, a vigência antiga é substituída pelas datas da renovação."
+    )
 
     df_agenda_base = padronizar_colunas_df(st.session_state.carteira_df)
     df_agenda_ap = df_agenda_base[df_agenda_base["Tipo de Documento"] == "Apólice"].copy()
@@ -1197,15 +1200,35 @@ with aba_mes_emissao:
         df_agenda_ap["Início de Vigência"] = pd.to_datetime(df_agenda_ap["Início de Vigência"], errors="coerce")
         df_agenda_ap["Fim de Vigência"] = pd.to_datetime(df_agenda_ap["Fim de Vigência"], errors="coerce")
 
-        df_mais_recente = (
-            df_agenda_ap.sort_values(["Fim de Vigência", "Data de Emissão"], ascending=[False, False])
-            .drop_duplicates(subset=["Nome do Cliente"], keep="first")
-            .copy()
-        )
-        df_mais_recente["Mes_Emissao_Num"] = df_mais_recente["Data de Emissão"].dt.month
+        # Identifica apenas os ciclos antigos que já foram efetivamente renovados (substituídos por uma renovação)
+        df_ren_agenda = df_agenda_ap[df_agenda_ap["Tipo de Negócio"] == "Renovação"]
+        indices_substituidos = set()
+
+        for idx_r, row_r in df_agenda_ap.iterrows():
+            if str(row_r.get("Status_Acao_Renovacao", "")).strip() == "Renovado":
+                # Mantém na agenda se ainda não existir o lançamento de renovação correspondente;
+                # remove o ciclo antigo assim que a renovação é salva com vigência posterior
+                ren_cli = df_ren_agenda[
+                    (df_ren_agenda["Nome do Cliente"] == row_r["Nome do Cliente"]) &
+                    (df_ren_agenda.index != idx_r)
+                ]
+                if not ren_cli.empty:
+                    if pd.isna(row_r["Fim de Vigência"]) or (ren_cli["Fim de Vigência"] > row_r["Fim de Vigência"]).any():
+                        indices_substituidos.add(idx_r)
+            elif row_r["Tipo de Negócio"] != "Renovação" and pd.notna(row_r["Fim de Vigência"]):
+                ren_mesma_seg = df_ren_agenda[
+                    (df_ren_agenda["Nome do Cliente"] == row_r["Nome do Cliente"]) &
+                    (df_ren_agenda["Seguradora"] == row_r["Seguradora"]) &
+                    (df_ren_agenda["Fim de Vigência"] > row_r["Fim de Vigência"])
+                ]
+                if not ren_mesma_seg.empty:
+                    indices_substituidos.add(idx_r)
+
+        df_agenda_ativas = df_agenda_ap[~df_agenda_ap.index.isin(indices_substituidos)].copy()
+        df_agenda_ativas["Mes_Emissao_Num"] = df_agenda_ativas["Data de Emissão"].dt.month
 
         clientes_agenda_lista = sorted(
-            df_mais_recente["Nome do Cliente"].dropna().unique(),
+            df_agenda_ativas["Nome do Cliente"].dropna().unique(),
             key=normalizar_texto_ordenacao
         )
 
@@ -1226,29 +1249,38 @@ with aba_mes_emissao:
             )
 
         if str(busca_agenda).strip():
-            df_mais_recente = df_mais_recente[
-                df_mais_recente["Nome do Cliente"].str.contains(str(busca_agenda).strip(), case=False, na=False)
+            df_agenda_ativas = df_agenda_ativas[
+                df_agenda_ativas["Nome do Cliente"].str.contains(str(busca_agenda).strip(), case=False, na=False)
             ]
 
         meses_a_exibir = list(range(1, 13)) if mes_filtro_agenda == 0 else [mes_filtro_agenda]
         encontrou_algum = False
 
         for mes_num in meses_a_exibir:
-            df_mes = df_mais_recente[df_mais_recente["Mes_Emissao_Num"] == mes_num].copy()
+            df_mes = df_agenda_ativas[df_agenda_ativas["Mes_Emissao_Num"] == mes_num].copy()
             if df_mes.empty:
                 continue
 
             encontrou_algum = True
-            df_mes = df_mes.sort_values(["Data de Emissão", "Nome do Cliente"], ascending=[True, True])
+            df_mes = df_mes.sort_values(["Data de Emissão", "Nome do Cliente", "Seguradora"], ascending=[True, True, True])
+
+            qtd_segurados_unicos = df_mes["Nome do Cliente"].nunique()
+            qtd_apolices_mes = len(df_mes)
+            titulo_mes = (
+                f"📆 {MESES_COMPLETOS_PT[mes_num]}   ({qtd_segurados_unicos} segurado(s))"
+                if qtd_segurados_unicos == qtd_apolices_mes
+                else f"📆 {MESES_COMPLETOS_PT[mes_num]}   ({qtd_segurados_unicos} segurado(s) | {qtd_apolices_mes} apólice(s))"
+            )
 
             df_mes_exib = pd.DataFrame({
                 "Nome do Cliente": df_mes["Nome do Cliente"],
+                "Seguradora": df_mes["Seguradora"],
                 "Data de Emissão": df_mes["Data de Emissão"].dt.strftime("%d/%m/%Y").fillna("-"),
                 "Início de Vigência": df_mes["Início de Vigência"].dt.strftime("%d/%m/%Y").fillna("-"),
                 "Fim de Vigência": df_mes["Fim de Vigência"].dt.strftime("%d/%m/%Y").fillna("-")
             })
 
-            with st.expander(f"📆 {MESES_COMPLETOS_PT[mes_num]}   ({len(df_mes_exib)} segurado(s))", expanded=True):
+            with st.expander(titulo_mes, expanded=True):
                 st.dataframe(df_mes_exib, use_container_width=True, hide_index=True)
 
         if not encontrou_algum:
