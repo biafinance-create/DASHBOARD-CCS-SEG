@@ -589,13 +589,9 @@ def processar_dados(df: pd.DataFrame) -> pd.DataFrame:
     def classificar_status(row):
         if row["Tipo de Documento"] == "Endosso":
             return "📄 Endosso"
-        if row["Tipo de Negócio"] == "Renovação" and (
-            row["Status_Acao_Renovacao"] == "Renovado" or row["Ja_Renovada"]
-        ):
-            return "🔵 Renovada (Ciclo Anterior)"
-        if row["Ja_Renovada"]:
-            return "🔵 Renovada (Ciclo Anterior)"
-        if row["Status_Acao_Renovacao"] == "Não Renovado":
+        if str(row.get("Status_Acao_Renovacao", "Pendente")).strip() == "Renovado":
+            return "🔵 Renovada"
+        if str(row.get("Status_Acao_Renovacao", "Pendente")).strip() == "Não Renovado":
             return "⚪ Não Renovado"
         dias = row["Dias_Para_Vencer"]
         if pd.isna(dias):
@@ -1486,8 +1482,7 @@ with aba_dashboard:
 
         alertas_prazo = df[
             (df["Tipo de Documento"] == "Apólice") &
-            (~df["Ja_Renovada"]) &
-            (df["Status_Acao_Renovacao"] == "Pendente") &
+            (df["Status_Acao_Renovacao"].astype(str).str.strip() == "Pendente") &
             (df["Dias_Para_Vencer"] >= 0) &
             (df["Dias_Para_Vencer"] <= prazo_alerta_dias) &
             (df["Seguradora"].isin(seguradoras_sel)) &
