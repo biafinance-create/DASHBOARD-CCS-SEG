@@ -666,6 +666,15 @@ def exportar_excel(df_export: pd.DataFrame) -> bytes:
         df_export.to_excel(writer, index=False, sheet_name="Carteira")
     return output.getvalue()
 
+def juntar_valores_agrupados(serie_str: pd.Series) -> str:
+    valores = [str(v).strip() for v in serie_str if str(v).strip() and str(v).strip() != "-"]
+    if not valores:
+        return "-"
+    # Se todos os registros do cliente tiverem exatamente a mesma data, exibe uma única vez
+    if len(set(valores)) == 1:
+        return valores[0]
+    return "  |  ".join(valores)
+
 # ==========================================
 # CABEÇALHO & NAVEGAÇÃO POR ABAS
 # ==========================================
@@ -1186,7 +1195,7 @@ with aba_renovacoes:
 with aba_mes_emissao:
     st.subheader("📅 Segurados Organizados por Mês de Emissão")
     st.caption(
-        "Exibe todos os seguros ativos de cada segurado agrupados pelo mês de emissão. "
+        "Exibe todos os seguros ativos agrupados por segurado em cada mês de emissão. "
         "Quando um seguro é renovado, a vigência antiga é substituída pelas datas da renovação."
     )
 
@@ -1206,8 +1215,6 @@ with aba_mes_emissao:
 
         for idx_r, row_r in df_agenda_ap.iterrows():
             if str(row_r.get("Status_Acao_Renovacao", "")).strip() == "Renovado":
-                # Mantém na agenda se ainda não existir o lançamento de renovação correspondente;
-                # remove o ciclo antigo assim que a renovação é salva com vigência posterior
                 ren_cli = df_ren_agenda[
                     (df_ren_agenda["Nome do Cliente"] == row_r["Nome do Cliente"]) &
                     (df_ren_agenda.index != idx_r)
@@ -1263,22 +1270,35 @@ with aba_mes_emissao:
 
             encontrou_algum = True
             df_mes = df_mes.sort_values(["Data de Emissão", "Nome do Cliente", "Seguradora"], ascending=[True, True, True])
+            df_mes["Emissao_Str"] = df_mes["Data de Emissão"].dt.strftime("%d/%m/%Y").fillna("-")
+            df_mes["Inicio_Str"] = df_mes["Início de Vigência"].dt.strftime("%d/%m/%Y").fillna("-")
+            df_mes["Fim_Str"] = df_mes["Fim de Vigência"].dt.strftime("%d/%m/%Y").fillna("-")
 
-            qtd_segurados_unicos = df_mes["Nome do Cliente"].nunique()
+            linhas_agrupadas = []
+            for cliente_nome, grupo_cli in df_mes.groupby("Nome do Cliente", sort=False):
+                qtd_ap = len(grupo_cli)
+                nome_exib = f"{cliente_nome} ({qtd_ap} apólices)" if qtd_ap > 1 else cliente_nome
+                segs_exib = " / ".join(str(s).strip() for s in grupo_cli["Seguradora"] if str(s).strip())
+                emissao_exib = juntar_valores_agrupados(grupo_cli["Emissao_Str"])
+                inicio_exib = juntar_valores_agrupados(grupo_cli["Inicio_Str"])
+                fim_exib = juntar_valores_agrupados(grupo_cli["Fim_Str"])
+
+                linhas_agrupadas.append({
+                    "Nome do Cliente": nome_exib,
+                    "Seguradora": segs_exib if segs_exib else "-",
+                    "Data de Emissão": emissao_exib,
+                    "Início de Vigência": inicio_exib,
+                    "Fim de Vigência": fim_exib
+                })
+
+            df_mes_exib = pd.DataFrame(linhas_agrupadas)
+            qtd_segurados_unicos = len(df_mes_exib)
             qtd_apolices_mes = len(df_mes)
             titulo_mes = (
                 f"📆 {MESES_COMPLETOS_PT[mes_num]}   ({qtd_segurados_unicos} segurado(s))"
                 if qtd_segurados_unicos == qtd_apolices_mes
                 else f"📆 {MESES_COMPLETOS_PT[mes_num]}   ({qtd_segurados_unicos} segurado(s) | {qtd_apolices_mes} apólice(s))"
             )
-
-            df_mes_exib = pd.DataFrame({
-                "Nome do Cliente": df_mes["Nome do Cliente"],
-                "Seguradora": df_mes["Seguradora"],
-                "Data de Emissão": df_mes["Data de Emissão"].dt.strftime("%d/%m/%Y").fillna("-"),
-                "Início de Vigência": df_mes["Início de Vigência"].dt.strftime("%d/%m/%Y").fillna("-"),
-                "Fim de Vigência": df_mes["Fim de Vigência"].dt.strftime("%d/%m/%Y").fillna("-")
-            })
 
             with st.expander(titulo_mes, expanded=True):
                 st.dataframe(df_mes_exib, use_container_width=True, hide_index=True)
